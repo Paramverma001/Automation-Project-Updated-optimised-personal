@@ -1,72 +1,80 @@
-# GeM Bid Aggregation Platform (Backend)
+# GeM Bid Aggregation Platform
 
-An intelligent platform that aggregates government tenders, analyzes requirements using AI, and assists in bid preparation.
+**Fetch bids from GeM BidPlus → save to MongoDB → show on frontend.** CrewAI agents: Scraper, Analyzer, Compliance, Writer. Phases 1–4 complete.
 
-## Project Overview
-This repository contains the **Backend Service** built with **FastAPI**. It handles:
-- User Authentication & Management (RBAC)
-- Organization Management (Multi-tenant support)
-- Secure Data Storage (MySQL + MongoDB)
-- API Services for the Frontend Dashboard
+---
 
-## Technology Stack
-- **Framework:** FastAPI (Python 3.11+)
-- **Database (Relational):** MySQL 8.0
-- **Database (Document):** MongoDB
-- **Authentication:** JWT (JSON Web Tokens) with Argon2 Hashing
-- **Migrations:** Alembic
-- **Documentation:** Swagger UI / OpenAPI
+## Quick Start
 
-## Quick Start (Local Development)
-
-### Prerequisites
-- Python 3.11+
-- MySQL Server
-- MongoDB Server
-
-### 1. Installation
+**Terminal 1 – Backend:**
 ```bash
-# Clone the repository
-git clone <repository_url>
-cd backend
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+./run-backend.sh
 ```
 
-### 2. Configuration
-Create a `.env` file in the `backend/` directory:
-```env
-DATABASE_URL=mysql+pymysql://root:password@localhost/gem_bids
-SECRET_KEY=your_secret_key_here
-```
-
-### 3. Run Migrations
-Initialize the database tables:
+**Terminal 2 – Frontend:**
 ```bash
-alembic upgrade head
+./run-frontend.sh
 ```
 
-### 4. Start the Server
+**Browser:** http://localhost:5173 → Register → Login → All Bids → Fetch from GeM
+
+---
+
+## Setup (After Clone)
+
 ```bash
-uvicorn app.main:app --reload
+# 1. Copy env template
+cp backend/.env.example backend/.env
+
+# 2. Edit backend/.env with: MYSQL_*, MONGODB_URI, SECRET_KEY, JWT_SECRET_KEY
+# Generate secrets: python3 -c "import secrets; print(secrets.token_hex(32))" (run twice)
+
+# 3. Run backend + frontend (see Quick Start)
 ```
-The API will be available at: **http://localhost:8000**
-API Documentation: **http://localhost:8000/docs**
+
+---
 
 ## Project Structure
+
 ```
-backend/
-├── app/
-│   ├── api/          # API Route Controllers
-│   ├── models/       # Database Models (SQLAlchemy)
-│   ├── schemas/      # Pydantic Data Schemas
-│   ├── services/     # Business Logic Layer
-│   └── utils/        # Security & Helpers
-├── alembic/          # Database Migrations
-└── tests/            # Unit Tests
+├── backend/          # FastAPI, MySQL, MongoDB, AI agents
+├── frontend/         # React (Vite)
+├── run-backend.sh
+├── run-frontend.sh
+├── docker-compose.yml
+└── backend/.env.example
 ```
+
+---
+
+## Data Storage
+
+| Data | Where |
+|------|-------|
+| Users, orgs | MySQL |
+| Bids | MongoDB (`raw_bids`) |
+| PDFs | S3 or local (`backend/storage/`) |
+
+---
+
+## APIs
+
+| Method | Path |
+|--------|------|
+| POST | /api/v1/auth/register, /auth/login |
+| POST | /api/v1/bids/search |
+| GET | /api/v1/bids |
+| GET | /api/v1/bids/{id}/export-docx, /export-excel |
+| GET | /api/v1/analytics/dashboard |
+| GET | /api/v1/reports/summary |
+
+**API docs:** http://localhost:8000/docs
+
+---
+
+## Production
+
+- Set `ENVIRONMENT=production`, `DEBUG=False` in backend/.env
+- Generate new SECRET_KEY, JWT_SECRET_KEY
+- Set CORS_ORIGINS to your frontend URL
+- Build frontend: `cd frontend && npm run build` → deploy `dist/`

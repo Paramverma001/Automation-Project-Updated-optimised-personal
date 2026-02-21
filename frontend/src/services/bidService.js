@@ -1,0 +1,160 @@
+// Bid Service - API calls for bid management
+
+import API from "./api";
+
+/**
+ * Get list of bids with optional filters and pagination
+ * @param {Object} params - Query parameters
+ * @param {number} params.skip - Number of records to skip (pagination)
+ * @param {number} params.limit - Number of records to return
+ * @param {string} params.status - Filter by status (ACTIVE, CLOSED, AWARDED, etc.)
+ * @param {string} params.category - Filter by item category
+ * @param {string} params.search - Search in title and bid number
+ * @returns {Promise} Response with bids data and metadata
+ */
+export const getBids = async (params = {}) => {
+  const { keyword, limit = 50 } = params;
+  
+  const response = await API.get("/bids", {
+    params: { keyword: keyword || undefined, limit }
+  });
+  
+  return response.data;
+};
+
+/**
+ * Get single bid details by ID
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Bid details
+ */
+export const getBidById = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}`);
+  return response.data;
+};
+
+/**
+ * Advanced bid search
+ * @param {Object} searchParams - Advanced search parameters
+ * @returns {Promise} Search results
+ */
+export const searchBids = async (searchParams) => {
+  const response = await API.post("/bids/search", searchParams);
+  return response.data;
+};
+
+/**
+ * Trigger AI analysis for a bid
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Analysis job details
+ */
+export const analyzeBid = async (bidId) => {
+  const response = await API.post(`/bids/${bidId}/analyze`);
+  return response.data;
+};
+
+/**
+ * Get AI analysis results for a bid
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Analysis results
+ */
+export const getBidAnalysis = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/analysis`);
+  return response.data;
+};
+
+/**
+ * Get extracted requirements from bid
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Requirements data
+ */
+export const getBidRequirements = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/requirements`);
+  return response.data;
+};
+
+/**
+ * Get compliance checklist for a bid
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Compliance checklist
+ */
+export const getBidCompliance = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/compliance-checklist`);
+  return response.data;
+};
+
+/**
+ * Export bid as DOCX
+ * @param {string} bidId - Bid ID (MongoDB _id)
+ * @returns {Promise} Blob for download
+ */
+export const exportBidDocx = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/export-docx`, { responseType: "blob" });
+  return response;
+};
+
+/**
+ * Export bid compliance as Excel
+ * @param {string} bidId - Bid ID (MongoDB _id)
+ * @returns {Promise} Blob for download
+ */
+export const exportBidExcel = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/export-excel`, { responseType: "blob" });
+  return response;
+};
+
+/**
+ * Get PDF URL for bid (external link - use when pdf is from GeM directly)
+ * GeM document URL: showbidDocument/{id} (bid-details is HTML page; showbidDocument opens document)
+ * @param {Object} bid - Bid object
+ * @returns {string|null} External URL for PDF
+ */
+export const getBidPdfUrl = (bid) => {
+  const url = bid?.source_url || bid?.url || bid?.pdfUrl || null;
+  if (!url) return null;
+  // Fix legacy URLs: bid-details -> showbidDocument for document view
+  if (url.includes("/bid-details/")) {
+    return url.replace("/bid-details/", "/showbidDocument/");
+  }
+  return url;
+};
+
+/**
+ * Download stored PDF (requires auth). Use when bid has pdf_stored_path (local storage).
+ * @param {string} filename - Filename from pdf_stored_path (e.g. bid_123_abc.pdf)
+ * @returns {Promise} Blob response
+ */
+export const downloadStoredPdf = async (filename) => {
+  const response = await API.get(`/documents/pdf/${encodeURIComponent(filename)}`, { responseType: "blob" });
+  return response;
+};
+
+/**
+ * Get PDF URL for bid (presigned for S3, API path for local).
+ * @param {string} bidId - Bid ID (MongoDB _id)
+ * @returns {Promise<{url: string}>}
+ */
+export const getBidPdfUrlFromApi = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/pdf-url`);
+  return response.data;
+};
+
+/**
+ * Create a new bid (admin/testing only)
+ * @param {Object} bidData - Bid data
+ * @returns {Promise} Created bid
+ */
+export const createBid = async (bidData) => {
+  const response = await API.post("/bids", bidData);
+  return response.data;
+};
+
+/**
+ * Update bid details (admin only)
+ * @param {string} bidId - Bid ID
+ * @param {Object} updateData - Data to update
+ * @returns {Promise} Updated bid
+ */
+export const updateBid = async (bidId, updateData) => {
+  const response = await API.patch(`/bids/${bidId}`, updateData);
+  return response.data;
+};

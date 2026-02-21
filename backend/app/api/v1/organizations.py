@@ -1,13 +1,11 @@
-"""
-Organization API Endpoints
+"""Organization CRUD + RBAC (OWNER/ADMIN can update; OWNER can delete)."""
 
-CRUD endpoints for organization management.
-"""
-
-import uuid
+import logging
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 from app.database import get_async_session
 from app.models.user import User
@@ -37,7 +35,6 @@ async def create_organization(
     session: AsyncSession = Depends(get_async_session),
     current_user: User = Depends(current_active_user),
 ):
-    """Create a new organization."""
     service = OrganizationService(session)
     
     org = await service.create_organization(organization_data, current_user.id)
@@ -60,19 +57,39 @@ async def list_organizations(
     session: AsyncSession = Depends(get_async_session),
     current_user: User = Depends(current_active_user),
 ):
-    """List user's organizations."""
-    service = OrganizationService(session)
-    
-    organizations = await service.list_user_organizations(
-        current_user.id,
-        skip=skip,
-        limit=limit
-    )
-    
-    return SuccessResponse(
-        data=[OrganizationRead.model_validate(org) for org in organizations],
-        message=f"Found {len(organizations)} organizations"
-    )
+    try:
+        service = OrganizationService(session)
+        
+        organizations = await service.list_user_organizations(
+            current_user.id,
+            skip=skip,
+            limit=limit
+        )
+        
+        # Convert to schema - handle empty list gracefully
+        org_list = []
+        for org in organizations:
+            try:
+                org_list.append(OrganizationRead.model_validate(org))
+            except Exception as e:
+                # Log validation error but continue
+                logger.error(f"Error validating organization {org.id}: {e}")
+                import traceback
+                logger.error(traceback.format_exc())
+                continue
+        
+        # Return success even if empty list (user just has no organizations yet)
+        return SuccessResponse(
+            data=org_list,
+            message=f"Found {len(org_list)} organizations" if org_list else "No organizations found. Create one to get started."
+        )
+    except Exception as e:
+        # Log the actual error for debugging
+        logger.error(f"Error in list_organizations: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to load organizations: {str(e)}"
+        )
 
 
 @router.get(
@@ -82,25 +99,18 @@ async def list_organizations(
     description="Get organization details by ID."
 )
 async def get_organization(
-    org_id: uuid.UUID,
+    org_id: str,
     session: AsyncSession = Depends(get_async_session),
     current_user: User = Depends(current_active_user),
 ):
-    """Get organization by ID."""
     service = OrganizationService(session)
-    
-    # Check permission
     has_permission = await service.check_user_permission(
         current_user.id,
         org_id
     )
     
     if not has_permission:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You don't have access to this organization"
-        )
-    
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this organization")
     org = await service.get_organization(org_id)
     
     if not org:
@@ -122,15 +132,12 @@ async def get_organization(
     description="Update organization details. Requires ADMIN or OWNER role."
 )
 async def update_organization(
-    org_id: uuid.UUID,
+    org_id: str,
     organization_data: OrganizationUpdate,
     session: AsyncSession = Depends(get_async_session),
     current_user: User = Depends(current_active_user),
 ):
-    """Update organization."""
     service = OrganizationService(session)
-    
-    # Check permission (only ADMIN and OWNER can update)
     has_permission = await service.check_user_permission(
         current_user.id,
         org_id,
@@ -158,14 +165,11 @@ async def update_organization(
     description="Delete organization. Requires OWNER role."
 )
 async def delete_organization(
-    org_id: uuid.UUID,
+    org_id: str,
     session: AsyncSession = Depends(get_async_session),
     current_user: User = Depends(current_active_user),
 ):
-    """Delete organization."""
     service = OrganizationService(session)
-    
-    # Check permission (only OWNER can delete)
     has_permission = await service.check_user_permission(
         current_user.id,
         org_id,

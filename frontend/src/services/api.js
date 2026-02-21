@@ -1,0 +1,48 @@
+import axios from "axios";
+
+// Use relative /api/v1 in dev so Vite proxy sends requests to backend (no CORS). Set VITE_API_BASE_URL for production.
+const baseURL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
+
+const API = axios.create({
+  baseURL,
+  headers: {
+    "Content-Type": "application/json",
+  },
+});
+
+// Attach token automatically to every request
+API.interceptors.request.use(
+  (config) => {
+    const token = localStorage.getItem("token");
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => {
+    return Promise.reject(error);
+  }
+);
+
+// Handle response errors (401 = token invalid/expired)
+API.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      // Token is invalid or expired
+      localStorage.removeItem("token");
+      
+      // Dispatch custom event to notify AuthContext
+      window.dispatchEvent(new Event("auth:logout"));
+      
+      // Only redirect if not already on auth pages
+      const currentPath = window.location.pathname;
+      if (!["/", "/register", "/forgot-password", "/reset-password"].includes(currentPath)) {
+        window.location.href = "/";
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+export default API;

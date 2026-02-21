@@ -1,0 +1,96 @@
+"""
+Storage service – PDF and document storage (local or S3 per doc).
+"""
+
+import logging
+import os
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+LOCAL_STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "pdfs"
+
+
+def _ensure_local_dir() -> Path:
+    LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    return LOCAL_STORAGE_DIR
+
+
+async def store_pdf(bid_id: str, content: bytes, filename: str = "") -> str:
+    """
+    Store PDF content. Returns URL or path.
+    Uses local storage when STORAGE_TYPE=local; S3 when configured.
+    """
+    if settings.STORAGE_TYPE == "s3" and settings.AWS_ACCESS_KEY_ID and settings.AWS_S3_BUCKET:
+        return await _store_s3(bid_id, content, filename)
+    return _store_local(bid_id, content, filename)
+
+
+def _store_local(bid_id: str, content: bytes, filename: str) -> str:
+    """Store PDF locally. Returns relative path for API serving."""
+    _ensure_local_dir()
+    ext = ".pdf" if not filename.lower().endswith(".pdf") else ""
+    name = filename or f"{bid_id}_{uuid.uuid4().hex[:8]}{ext}"
+    safe_name = "".join(c for c in name if c.isalnum() or c in "._-")
+    path = LOCAL_STORAGE_DIR / safe_name
+    path.write_bytes(content)
+    return f"/api/v1/documents/pdf/{safe_name}"
+
+
+async def _store_s3(bid_id: str, content: bytes, filename: str) -> str:
+    """Store PDF in S3. Returns S3 URL or presigned URL."""
+    try:
+        import boto3
+        from botocore.exceptions import ClientError
+
+        s3 = boto3.client(
+            "s3",
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+            region_name=settings.AWS_REGION or "ap-south-1",
+        )
+        key = f"pdfs/{bid_id}/{filename or uuid.uuid4().hex + '.pdf'}"
+        s3.put_object(Bucket=settings.AWS_S3_BUCKET, Key=key, Body=content, ContentType="application/pdf")
+        url = f"https://{settings.AWS_S3_BUCKET}.s3.{settings.AWS_REGION or 'ap-south-1'}.amazonaws.com/{key}"
+        return url
+    except Exception as e:
+        logger.warning(f"S3 upload failed: {e}, falling back to local")
+        return _store_local(bid_id, content, filename)
+
+
+def get_local_pdf_path(filename: str) -> Optional[Path]:
+    """Get path for locally stored PDF. Used by API to serve file."""
+    path = LOCAL_STORAGE_DIR / filename
+    if path.exists() and path.is_file():
+        return path
+    return None
+
+
+def get_s3_presigned_url(s3_url: str, expires_in: int = 3600) -> Optional[str]:
+    """Generate presigned URL for private S3 object. Returns None if not S3 or fails."""
+    if not s3_url or not s3_url.startswith("https://"):
+        return None
+    try:
+        import re
+        import boto3
+        # Parse https://bucket.s3.region.amazonaws.com/key
+        m = re.match(r"https://([^.]+)\.s3\.([^.]+)\.amazonaws\.com/(.+)", s3_url)
+        if not m:
+            return None
+        bucket, region, key = m.group(1), m.group(2), m.group(3)
+        s3 = boto3.client(
+            "s3",
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+            region_name=region,
+        )
+        return s3.generate_presigned_url(
+            "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=expires_in
+        )
+    except Exception as e:
+        logger.warning(f"Presigned URL failed: {e}")
+        return None

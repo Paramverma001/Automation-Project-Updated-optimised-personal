@@ -1,71 +1,63 @@
-"""
-Application Configuration Module
+"""Settings from environment variables (Pydantic). All values overridable via env; defaults are for local dev only."""
 
-Manages all environment variables and application settings using Pydantic.
-"""
-
+import os
 from typing import List
-from pydantic import field_validator
+from pydantic import computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Application settings loaded from environment variables."""
-    
-    # Application
+    """All values from env. Production: set ENVIRONMENT=production, DEBUG=False, API_PUBLIC_URL, CORS_ORIGINS. Secrets (SECRET_KEY, JWT_SECRET_KEY, MYSQL_PASSWORD) must always be set."""
     APP_NAME: str = "GeM Bid Aggregation Platform"
     APP_VERSION: str = "1.0.0"
-    DEBUG: bool = True
-    ENVIRONMENT: str = "development"
-    
-    # Server
+    DEBUG: bool = False
+    ENVIRONMENT: str = "production"
     HOST: str = "0.0.0.0"
     PORT: int = 8000
-    
-    # Database - MySQL
     MYSQL_HOST: str = "localhost"
     MYSQL_PORT: int = 3306
     MYSQL_USER: str = "root"
-    MYSQL_PASSWORD: str
+    MYSQL_PASSWORD: str  # required
     MYSQL_DATABASE: str = "gem_bids"
-    
-    # Database - MongoDB
+    # MongoDB: prefer MONGODB_URI for Atlas/hosted clusters; fall back to host/port/user/password for local dev.
+    MONGODB_URI: str = ""
+    MONGODB_TLS_ALLOW_INVALID: bool = False  # Set True only for dev if SSL cert verify fails (macOS)
     MONGODB_HOST: str = "localhost"
     MONGODB_PORT: int = 27017
     MONGODB_DATABASE: str = "gem_bids"
     MONGODB_USER: str = ""
     MONGODB_PASSWORD: str = ""
-    
-    # Redis
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
     REDIS_PASSWORD: str = ""
-    
-    # Security
-    SECRET_KEY: str
-    JWT_SECRET_KEY: str
+    SECRET_KEY: str  # required
+    JWT_SECRET_KEY: str  # required
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     RESET_PASSWORD_TOKEN_EXPIRE_HOURS: int = 24
-    
-    # CORS
-    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:5173"]
-    
-    # Email
+    CORS_ORIGINS: str = ""  # env: comma-separated (e.g. http://localhost:3000,http://localhost:5173)
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = "noreply@example.com"
     SMTP_TLS: bool = True
-    
-    # File Storage
-    STORAGE_TYPE: str = "local"
-    
-    # Logging
+    STORAGE_TYPE: str = "local"  # local, s3, minio
+    AWS_ACCESS_KEY_ID: str = ""
+    AWS_SECRET_ACCESS_KEY: str = ""
+    AWS_S3_BUCKET: str = ""
+    AWS_REGION: str = ""
+    # Optional – use if sir provided these (for IAM/links/docs)
+    AWS_S3_BUCKET_ARN: str = ""   # e.g. arn:aws:s3:::bucket-name
+    AWS_S3_URI: str = ""          # e.g. s3://bucket-name
+    AWS_S3_URL: str = ""          # e.g. https://bucket-name.s3.region.amazonaws.com
     LOG_LEVEL: str = "INFO"
-    
+    API_PUBLIC_URL: str = ""  # Optional: e.g. https://api.example.com for emails/links; if empty, derived from HOST:PORT
+    FRONTEND_PUBLIC_URL: str = ""  # For email links (reset password, verify). e.g. http://localhost:5173 or https://app.example.com
+    OPENAI_API_KEY: str = ""  # For CrewAI agents (Phase 3)
+    OPENAI_ORG_ID: str = ""   # Optional: your OpenAI org ID (for billing); from platform.openai.com/org
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -73,17 +65,29 @@ class Settings(BaseSettings):
         extra="ignore"
     )
     
-    @field_validator("CORS_ORIGINS", mode="before")
-    @classmethod
-    def parse_cors_origins(cls, v):
-        """Parse CORS origins from string or list."""
-        if isinstance(v, str):
-            return [origin.strip() for origin in v.split(",")]
-        return v
+    @computed_field
+    @property
+    def cors_origins_list(self) -> List[str]:
+        """CORS origins as list (from comma-separated CORS_ORIGINS string)."""
+        if not self.CORS_ORIGINS or not self.CORS_ORIGINS.strip():
+            # Default: allow common dev ports in development
+            if self.DEBUG or self.ENVIRONMENT == "development":
+                return [
+                    "http://localhost:3000",
+                    "http://localhost:5173",
+                    "http://localhost:5174",
+                    "http://127.0.0.1:3000",
+                    "http://127.0.0.1:5173",
+                    "http://127.0.0.1:5174",
+                ]
+            return []
+        return [x.strip() for x in self.CORS_ORIGINS.split(",") if x.strip()]
     
     @property
     def mysql_url(self) -> str:
-        """Get MySQL database URL."""
+        """DB URL. In tests (TESTING=1) we use in-memory SQLite."""
+        if os.environ.get("TESTING") == "1":
+            return "sqlite+aiosqlite:///:memory:"
         return (
             f"mysql+aiomysql://{self.MYSQL_USER}:{self.MYSQL_PASSWORD}"
             f"@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{self.MYSQL_DATABASE}"
@@ -91,7 +95,9 @@ class Settings(BaseSettings):
     
     @property
     def mysql_url_sync(self) -> str:
-        """Get sync MySQL database URL (for Alembic)."""
+        """Sync DB URL for Alembic. SQLite when TESTING=1."""
+        if os.environ.get("TESTING") == "1":
+            return "sqlite:///:memory:"
         return (
             f"mysql+pymysql://{self.MYSQL_USER}:{self.MYSQL_PASSWORD}"
             f"@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{self.MYSQL_DATABASE}"
@@ -99,7 +105,16 @@ class Settings(BaseSettings):
     
     @property
     def mongodb_url(self) -> str:
-        """Get MongoDB connection URL."""
+        """MongoDB connection string.
+
+        - In production with MongoDB Atlas or other hosted clusters, set MONGODB_URI
+          (e.g. mongodb+srv://user:pass@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority)
+          and this value will be used as-is.
+        - For local dev, leave MONGODB_URI empty and use host/port/user/password/database.
+        """
+        if self.MONGODB_URI:
+            return self.MONGODB_URI
+
         if self.MONGODB_USER and self.MONGODB_PASSWORD:
             return (
                 f"mongodb://{self.MONGODB_USER}:{self.MONGODB_PASSWORD}"
@@ -109,10 +124,23 @@ class Settings(BaseSettings):
     
     @property
     def redis_url(self) -> str:
-        """Get Redis connection URL."""
         password_part = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
         return f"redis://{password_part}{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
 
+    @property
+    def api_base_url(self) -> str:
+        """Public base URL for the API. Set API_PUBLIC_URL in env for production; else derived from HOST:PORT (no hardcoding)."""
+        if self.API_PUBLIC_URL:
+            return self.API_PUBLIC_URL.rstrip("/")
+        host = "localhost" if self.HOST == "0.0.0.0" else self.HOST
+        return f"http://{host}:{self.PORT}"
 
-# Global settings instance
+    @property
+    def frontend_base_url(self) -> str:
+        """URL for email links (reset password, verify). User clicks link and lands on frontend. Set FRONTEND_PUBLIC_URL in .env."""
+        if self.FRONTEND_PUBLIC_URL:
+            return self.FRONTEND_PUBLIC_URL.rstrip("/")
+        return "http://localhost:5173"
+
+
 settings = Settings()

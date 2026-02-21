@@ -1,7 +1,5 @@
-version: '3.8'
-
+# All values from environment variables. Set them in .env (see backend/.env.example). Defaults with :- are for local dev only. For production: set ENVIRONMENT=production, DEBUG=False, SECRET_KEY, JWT_SECRET_KEY, CORS_ORIGINS, API_PUBLIC_URL and do not rely on default secrets. See DEPLOYMENT.md.
 services:
-  # MySQL Database
   mysql:
     image: mysql:8.0
     container_name: gem_mysql
@@ -63,9 +61,9 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # App
-      DEBUG: "True"
-      ENVIRONMENT: development
+      # App (override in .env for production: DEBUG=False, ENVIRONMENT=production)
+      DEBUG: ${DEBUG:-True}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       
       # MySQL
       MYSQL_HOST: mysql
@@ -87,8 +85,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-jwt-secret-key-change-in-production}
       
-      # CORS
-      CORS_ORIGINS: '["http://localhost:3000","http://localhost:5173"]'
+      # CORS (set in .env for production)
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
     volumes:
       - ./backend:/app
     depends_on:

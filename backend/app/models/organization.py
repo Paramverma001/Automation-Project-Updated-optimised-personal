@@ -1,9 +1,3 @@
-"""
-Organization Model
-
-SQLAlchemy models for organization management.
-"""
-
 from datetime import datetime
 from typing import Optional
 from decimal import Decimal

@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ====== Design System Colors (from spec) ====== */
+:root {
+  --primary-50: #E3F2FD;
+  --primary-100: #BBDEFB;
+  --primary-500: #2196F3;
+  --primary-700: #1976D2;
+  --primary-900: #0D47A1;
+
+  --success-500: #4CAF50;
+  --warning-500: #FF9800;
+  --error-500: #F44336;
+
+  --gray-50: #FAFAFA;
+  --gray-100: #F5F5F5;
+  --gray-300: #E0E0E0;
+  --gray-500: #9E9E9E;
+  --gray-700: #616161;
+  --gray-900: #212121;
+}
+
+/* ====== Global Reset ====== */
+html, body, #root {
+  height: 100%;
+}
+
+/* ====== Base Styling ====== */
+body {
+  font-family: 'Inter', sans-serif;
+  background-color: var(--gray-50);
+  color: var(--gray-900);
+  margin: 0;
+  padding: 0;
+}
+
+/* Remove default input styles */
+input, select, button {
+  outline: none;
+}

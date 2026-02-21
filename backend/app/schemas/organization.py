@@ -68,7 +68,7 @@ class OrganizationUpdate(BaseModel):
 class OrganizationRead(OrganizationBase):
     """Schema for reading organization data."""
     
-    id: uuid.UUID
+    id: str
     created_at: datetime
     updated_at: datetime
     
