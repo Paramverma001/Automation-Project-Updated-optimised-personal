@@ -285,6 +285,8 @@ export default function AllBids() {
     } catch (err) {
       const msg = err?.response?.data?.detail
         ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
+        : err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
+        ? "Request timed out. Make sure the backend is running and try again."
         : !err?.response
         ? "Backend not reachable. Is it running on http://127.0.0.1:8000?"
         : "Failed to load bids";
@@ -311,7 +313,10 @@ export default function AllBids() {
       setFetchKeyword(keyword);
       await loadBids();
     } catch (err) {
-      setError(err.response?.data?.detail || "Failed to fetch from GeM");
+      const msg = err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
+        ? "GeM fetch timed out (can take 1–2 min). Try again."
+        : err.response?.data?.detail || "Failed to fetch from GeM";
+      setError(msg);
     } finally {
       setFetching(false);
     }

@@ -5,6 +5,7 @@ const baseURL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
 const API = axios.create({
   baseURL,
+  timeout: 180000, // 3 min - GeM fetch can take 1-2 min
   headers: {
     "Content-Type": "application/json",
   },

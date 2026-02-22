@@ -59,7 +59,6 @@ async def store_raw_bids(bids: List[Dict[str, Any]], keyword: str = "", download
         if skip_existing:
             existing = await coll.find_one({"$or": [{"id": bid_id}, {"bid_id": bid_id}, {"tender_id": bid_id}]})
             if existing:
-                # Update with fresh data, preserve ai_analysis/compliance if already analyzed
                 to_set = {k: v for k, v in doc.items() if k not in ("ai_analysis", "compliance", "analyzed_at")}
                 if existing.get("ai_analysis"):
                     to_set["ai_analysis"] = existing["ai_analysis"]

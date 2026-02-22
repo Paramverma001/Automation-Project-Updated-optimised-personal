@@ -1,14 +1,14 @@
-# All values from environment variables. Set them in .env (see backend/.env.example). Defaults with :- are for local dev only. For production: set ENVIRONMENT=production, DEBUG=False, SECRET_KEY, JWT_SECRET_KEY, CORS_ORIGINS, API_PUBLIC_URL and do not rely on default secrets. See DEPLOYMENT.md.
 services:
   mysql:
     image: mysql:8.0
     container_name: gem_mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-changeme123}
-      MYSQL_DATABASE: gem_bids
-      MYSQL_USER: ${MYSQL_USER:-gemuser}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gem_bids}
+      MYSQL_USER: gemadmin
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     ports:
       - "3306:3306"
     volumes:
@@ -18,9 +18,9 @@ services:
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       timeout: 20s
-      retries: 10
+      retries: 15
+      start_period: 40s
 
-  # MongoDB
   mongodb:
     image: mongo:6.0
     container_name: gem_mongodb
@@ -37,7 +37,6 @@ services:
       timeout: 20s
       retries: 10
 
-  # Redis
   redis:
     image: redis:7.0-alpine
     container_name: gem_redis
@@ -51,7 +50,6 @@ services:
       timeout: 20s
       retries: 10
 
-  # Backend API
   backend:
     build:
       context: ./backend
@@ -61,31 +59,22 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # App (override in .env for production: DEBUG=False, ENVIRONMENT=production)
       DEBUG: ${DEBUG:-True}
       ENVIRONMENT: ${ENVIRONMENT:-development}
-      
-      # MySQL
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
-      MYSQL_USER: ${MYSQL_USER:-gemuser}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme123}
-      MYSQL_DATABASE: gem_bids
-      
-      # MongoDB
+      MYSQL_USER: gemadmin
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gem_bids}
       MONGODB_HOST: mongodb
       MONGODB_PORT: 27017
-      MONGODB_DATABASE: gem_bids
-      
-      # Redis
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-gem_bids}
+      MONGODB_USER: ${MONGODB_USER:-}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      
-      # Security (CHANGE IN PRODUCTION!)
-      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-jwt-secret-key-change-in-production}
-      
-      # CORS (set in .env for production)
+      SECRET_KEY: ${SECRET_KEY:-9126aa203464a95d80bd9e34bbacd30ed9c5f5b25802569396ff1ba6a8196dd3}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-12d11c3e29da6ffd4f8c96ecedb05328cbc59dce7927025167f3ecee60a6024a}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
     volumes:
       - ./backend:/app

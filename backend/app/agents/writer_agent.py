@@ -68,7 +68,6 @@ def generate_compliance_excel(
     analysis: Dict[str, Any],
     compliance: Optional[Dict[str, Any]] = None,
 ) -> bytes:
-    """Phase 4: Generate Excel compliance sheet (per doc)."""
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font, Alignment
@@ -113,7 +112,6 @@ def generate_compliance_excel(
 
 
 def generate_bids_summary_excel(bids: List[Dict[str, Any]]) -> bytes:
-    """Generate Excel summary report of multiple bids."""
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font, Alignment
