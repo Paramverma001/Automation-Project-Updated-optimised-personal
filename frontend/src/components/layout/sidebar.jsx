@@ -1,14 +1,14 @@
-import { LayoutDashboard, FileText, BarChart2, Settings, HelpCircle, Building2 } from "lucide-react";
+import { LayoutDashboard, FileText, BarChart2, Settings, HelpCircle, Building2, Send } from "lucide-react";
 import { NavLink } from "react-router-dom";
 
 const Item = ({ to, icon: Icon, label }) => (
   <NavLink
     to={to}
     className={({ isActive }) =>
-      `flex items-center gap-3 px-5 py-3 text-sm ${
+      `flex items-center gap-3 px-5 py-3 text-sm font-medium rounded-r-lg transition-colors ${
         isActive
-          ? "bg-blue-50 text-blue-600 border-l-4 border-blue-600"
-          : "text-gray-600"
+          ? "bg-primary-50 text-primary-700 border-l-4 border-primary-500"
+          : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
       }`
     }
   >
@@ -19,11 +19,12 @@ const Item = ({ to, icon: Icon, label }) => (
 
 export default function Sidebar() {
   return (
-    <div className="w-60 bg-white h-screen shadow">
-      <p className="px-5 py-4 text-xs text-gray-400">Navigation</p>
+    <div className="w-60 bg-white h-screen shadow-sm border-r border-gray-100">
+      <p className="px-5 py-4 text-xs font-medium text-gray-400 uppercase tracking-wider">Navigation</p>
       <Item to="/dashboard" icon={LayoutDashboard} label="Dashboard" />
       <Item to="/organization" icon={Building2} label="Organization" />
       <Item to="/bids" icon={FileText} label="Bids" />
+      <Item to="/responses" icon={Send} label="Responses" />
       <Item to="/reports" icon={FileText} label="Reports" />
       <Item to="/analytics" icon={BarChart2} label="Analytics" />
       <Item to="/settings" icon={Settings} label="Settings" />

@@ -58,10 +58,13 @@ export default function Register() {
           type="email"
           autoComplete="email"
           placeholder="Email"
-          className="w-full border border-gray-300 rounded-lg px-4 py-2 mb-4 text-sm"
+          className="w-full border border-gray-300 rounded-lg px-4 py-2 mb-2 text-sm"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
         />
+        <p className="text-xs text-gray-500 mb-4">
+          A welcome email will be sent here. Check spam; <strong>@eximatic.tech</strong> addresses get the most reliable delivery.
+        </p>
 
         <input
           type="password"

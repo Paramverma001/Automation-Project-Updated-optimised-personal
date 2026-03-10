@@ -6,7 +6,7 @@ Shared response schemas and utilities.
 
 from typing import Optional, Generic, TypeVar, Any, List
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 T = TypeVar('T')
@@ -15,23 +15,19 @@ T = TypeVar('T')
 class SuccessResponse(BaseModel, Generic[T]):
     """Standard success response format."""
     
+    model_config = ConfigDict(json_schema_extra={
+        "example": {
+            "success": True,
+            "data": {},
+            "message": "Operation successful",
+            "meta": {"timestamp": "2026-02-06T12:00:00Z", "version": "1.0"},
+        }
+    })
+
     success: bool = True
     data: Optional[T] = None
     message: str = "Operation successful"
     meta: Optional[dict] = None
-    
-    class Config:
-        json_schema_extra = {
-            "example": {
-                "success": True,
-                "data": {},
-                "message": "Operation successful",
-                "meta": {
-                    "timestamp": "2026-02-06T12:00:00Z",
-                    "version": "1.0"
-                }
-            }
-        }
 
 
 class ErrorDetail(BaseModel):
@@ -63,12 +59,11 @@ class PaginationMeta(BaseModel):
 class PaginatedResponse(BaseModel, Generic[T]):
     """Paginated response format."""
     
+    model_config = ConfigDict(from_attributes=True)
+
     success: bool = True
     data: List[T]
     meta: PaginationMeta
-    
-    class Config:
-        from_attributes = True
 
 
 class MessageResponse(BaseModel):

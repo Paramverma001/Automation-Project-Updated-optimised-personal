@@ -23,6 +23,16 @@ async def lifespan(app: FastAPI):
         logger.info("MySQL database initialized")
         MongoDB.connect()
         logger.info("MongoDB connected")
+        try:
+            from app.services.template_service import seed_default_templates
+            await seed_default_templates()
+        except Exception as e:
+            logger.debug("Template seed skipped: %s", e)
+        try:
+            from app.services.vector_service import ensure_collection
+            ensure_collection()
+        except Exception as e:
+            logger.debug("Qdrant init skipped: %s", e)
         logger.info(f"Server ready at http://{settings.HOST}:{settings.PORT}")
         logger.info(f"API Documentation: http://{settings.HOST}:{settings.PORT}/docs")
         logger.info(f"ReDoc: http://{settings.HOST}:{settings.PORT}/redoc")

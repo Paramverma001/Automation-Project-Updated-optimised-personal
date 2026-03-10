@@ -23,7 +23,6 @@ export const AuthProvider = ({ children }) => {
       const userData = await authService.getMe();
       setUser(userData);
     } catch (err) {
-      // Log errors in development only
       if (import.meta.env.DEV) {
         console.error("Auth failed:", err);
       }

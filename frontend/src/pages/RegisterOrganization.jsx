@@ -74,7 +74,6 @@ export default function RegisterOrganization() {
         country: formData.country || "India",
       };
 
-      // Add optional fields if provided
       if (formData.email) payload.email = formData.email;
       if (formData.address) payload.address = formData.address;
       if (formData.city) payload.city = formData.city;
@@ -97,7 +96,6 @@ export default function RegisterOrganization() {
       if (formData.year_of_establishment) payload.year_of_establishment = parseInt(formData.year_of_establishment);
 
       await organisationService.createOrganization(payload);
-      // Redirect to organization page after successful registration
       navigate("/organization", { replace: true });
     } catch (err) {
       setError(getApiErrorMessage(err, "Failed to register organization"));

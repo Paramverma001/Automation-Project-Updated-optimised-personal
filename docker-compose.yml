@@ -4,10 +4,10 @@ services:
     container_name: gem_mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-gem_bids}
       MYSQL_USER: gemadmin
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
     command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     ports:
       - "3306:3306"
@@ -64,7 +64,7 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: gemadmin
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-5AC1GGHszA}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-gem_bids}
       MONGODB_HOST: mongodb
       MONGODB_PORT: 27017
@@ -73,11 +73,21 @@ services:
       MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      SECRET_KEY: ${SECRET_KEY:-9126aa203464a95d80bd9e34bbacd30ed9c5f5b25802569396ff1ba6a8196dd3}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-12d11c3e29da6ffd4f8c96ecedb05328cbc59dce7927025167f3ecee60a6024a}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173,http://localhost}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@eximatic.tech}
+      SMTP_TLS: ${SMTP_TLS:-false}
+      FRONTEND_PUBLIC_URL: ${FRONTEND_PUBLIC_URL:-http://localhost:5173}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_ORG_ID: ${OPENAI_ORG_ID:-}
     volumes:
       - ./backend:/app
+      - backend_storage:/app/storage
     depends_on:
       mysql:
         condition: service_healthy
@@ -89,6 +99,21 @@ services:
       - gem_network
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+    container_name: gem_frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - gem_network
+
 networks:
   gem_network:
     driver: bridge
@@ -97,3 +122,4 @@ volumes:
   mysql_data:
   mongodb_data:
   mongodb_config:
+  backend_storage:

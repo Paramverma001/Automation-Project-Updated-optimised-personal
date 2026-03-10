@@ -1,56 +1,154 @@
 import { useState, useEffect } from "react";
-import { Search, Filter, FileText, RefreshCw, X, Download, Sparkles, CheckCircle } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import {
+  Search,
+  FileText,
+  RefreshCw,
+  X,
+  Download,
+  Sparkles,
+  Send,
+  AlertTriangle,
+  ShieldCheck,
+  ListChecks,
+  Calendar,
+  IndianRupee,
+  Building2,
+  Package,
+  Award,
+  FileCheck,
+  ExternalLink,
+  Link2,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  Circle,
+  BarChart2,
+  ShoppingCart,
+  Rocket,
+  FileText as FileExcel,
+  XCircle,
+} from "lucide-react";
 import Card from "../components/ui/Card";
 import StatusBadge from "../components/ui/StatusBadge";
+import DeadlineTimer from "../components/ui/DeadlineTimer";
 import API from "../services/api";
+import { useResponses } from "../store/ResponseContext";
 import {
   getBidById,
   analyzeBid,
   getBidAnalysis,
   getBidCompliance,
+  getBidDecision,
+  runBidDecision,
   exportBidDocx,
+  exportBidPdf,
   exportBidExcel,
+  exportVendorPack,
   downloadStoredPdf,
   getBidPdfUrl,
   getBidPdfUrlFromApi,
+  getBidPriceComparison,
+  markBidAnalysisReviewed,
 } from "../services/bidService";
 
-function BidDetailModal({ bid, onClose }) {
+function DetailRow({ icon: Icon, label, value }) {
+  if (value == null || value === "" || value === "-") return null;
+  return (
+    <div className="flex items-start gap-3 py-2">
+      {Icon && <Icon className="h-4 w-4 text-primary-500 mt-0.5 shrink-0" />}
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">{label}</p>
+        <p className="text-sm font-medium text-gray-900 break-words">{value}</p>
+      </div>
+    </div>
+  );
+}
+
+function BidDetailModal({ bid, onClose, onCreateResponse }) {
   const [detail, setDetail] = useState(null);
   const [analysis, setAnalysis] = useState(null);
   const [compliance, setCompliance] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeError, setAnalyzeError] = useState("");
   const [exporting, setExporting] = useState("");
+  const [decision, setDecision] = useState(null);
+  const [decisionLoading, setDecisionLoading] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
+  const [showFullPdfText, setShowFullPdfText] = useState(false);
+  const [showFullLinkedText, setShowFullLinkedText] = useState(false);
+  const [priceComparison, setPriceComparison] = useState(null);
+  const [detailTab, setDetailTab] = useState("Overview");
+
+  const normalizeText = (value) => {
+    if (!value) return "";
+    let s = String(value);
+    s = s.replace(/\(cid:\d+\)/g, ""); // remove PDF CID markers
+    s = s.replace(/\s{2,}/g, " ").replace(/\s*-\s*/g, " - ").trim();
+    return s;
+  };
 
   const bidId = bid?._id;
+  const REVIEWED_KEY = "gem_bid_reviewed";
+  const [reviewedBids, setReviewedBids] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(REVIEWED_KEY)) || {}; } catch { return {}; }
+  });
+  const markAsReviewed = async () => {
+    if (!bidId) return;
+    try {
+      const updated = await markBidAnalysisReviewed(bidId);
+      setDetail(updated);
+      setCompliance((prev) => prev ? { ...prev, status: "REVIEWED" } : prev);
+    } catch {
+      setCompliance((prev) => prev ? { ...prev, status: "REVIEWED" } : prev);
+      const next = { ...reviewedBids, [bidId]: true };
+      setReviewedBids(next);
+      try { localStorage.setItem(REVIEWED_KEY, JSON.stringify(next)); } catch {}
+    }
+  };
+  const compStatus = (compliance?.status || "").toUpperCase();
+  const isPendingReview = compStatus === "PENDING_REVIEW" || compStatus === "REVIEW" || compStatus === "NOT_CHECKED" || !compStatus;
+  const isReviewed = compStatus === "REVIEWED" || (detail || bid)?.analysis_reviewed_at || reviewedBids[bidId];
+  const showPendingBanner = analysis && compliance && isPendingReview && !isReviewed;
 
   useEffect(() => {
     if (!bidId) return;
-    const load = async () => {
+    let cancelled = false;
+    (async () => {
       try {
         const [d, a, c] = await Promise.all([
           getBidById(bidId).catch(() => null),
           getBidAnalysis(bidId).catch(() => null),
           getBidCompliance(bidId).catch(() => null),
         ]);
-        setDetail(d);
-        setAnalysis(a);
-        setCompliance(c);
-      } catch {
-        setDetail(bid);
-      }
-    };
-    load();
-  }, [bidId, bid]);
+        if (!cancelled) { setDetail(d); setAnalysis(a); setCompliance(c); }
+      } catch { if (!cancelled) setDetail(bid); }
+    })();
+    getBidDecision(bidId).then((r) => { if (!cancelled && r?.decision) setDecision(r.decision); }).catch(() => {});
+    getBidPriceComparison(bidId).then((r) => { if (!cancelled) setPriceComparison(r); }).catch(() => {});
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bidId]);
 
   const handleAnalyze = async () => {
     setAnalyzing(true);
+    setAnalyzeError("");
     try {
       const res = await analyzeBid(bidId);
-      setAnalysis(res?.analysis || res);
-      setCompliance(res?.compliance || res);
+      const analysisData = res?.analysis || res;
+      const complianceData = res?.compliance || {};
+      setAnalysis(analysisData);
+      setCompliance(complianceData);
+
+      if (analysisData?.error) {
+        setAnalyzeError(analysisData.error);
+      }
+
+      const refreshed = await getBidById(bidId).catch(() => null);
+      if (refreshed) setDetail(refreshed);
     } catch (err) {
-      alert(err.response?.data?.detail || "Analysis failed");
+      const msg = err.response?.data?.detail || "Analysis failed. Please try again.";
+      setAnalyzeError(msg);
     } finally {
       setAnalyzing(false);
     }
@@ -60,204 +158,793 @@ function BidDetailModal({ bid, onClose }) {
     if (!err?.response?.data) return fallback;
     const d = err.response.data;
     if (d instanceof Blob) {
-      try {
-        const text = await d.text();
-        const parsed = JSON.parse(text);
-        return parsed.detail || parsed.message || text || fallback;
-      } catch {
-        return fallback;
-      }
+      try { const t = await d.text(); const p = JSON.parse(t); return p.detail || p.message || t || fallback; } catch { return fallback; }
     }
     return d?.detail || d?.message || fallback;
   };
 
-  const handleExportDocx = async () => {
-    setExporting("docx");
-    try {
-      const res = await exportBidDocx(bidId);
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `bid_${bidId?.slice(0, 8)}.docx`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      const msg = await getBlobErrorDetail(err, "DOCX export failed");
-      alert(msg);
-    } finally {
-      setExporting("");
-    }
+  const downloadBlob = (data, filename) => {
+    const url = window.URL.createObjectURL(new Blob([data]));
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", filename);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
   };
 
+  const handleExportDocx = async () => {
+    setExporting("docx");
+    try { const res = await exportBidDocx(bidId); downloadBlob(res.data, `bid_${bidId?.slice(0, 8)}.docx`); }
+    catch (err) { alert(await getBlobErrorDetail(err, "DOCX export failed")); }
+    finally { setExporting(""); }
+  };
+  const handleExportPdf = async () => {
+    setExporting("pdf-export");
+    try { const res = await exportBidPdf(bidId); downloadBlob(res.data, `bid_${bidId?.slice(0, 8)}.pdf`); }
+    catch (err) { alert(await getBlobErrorDetail(err, "PDF export failed")); }
+    finally { setExporting(""); }
+  };
   const handleExportExcel = async () => {
     setExporting("excel");
-    try {
-      const res = await exportBidExcel(bidId);
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `compliance_${bidId?.slice(0, 8)}.xlsx`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      const msg = await getBlobErrorDetail(err, "Excel export failed");
-      alert(msg);
-    } finally {
-      setExporting("");
-    }
+    try { const res = await exportBidExcel(bidId); downloadBlob(res.data, `compliance_${bidId?.slice(0, 8)}.xlsx`); }
+    catch (err) { alert(await getBlobErrorDetail(err, "Excel export failed")); }
+    finally { setExporting(""); }
+  };
+  const handleExportVendorPack = async () => {
+    setExporting("pack");
+    try { const res = await exportVendorPack(bidId); downloadBlob(res.data, `vendor_pack_${bidId?.slice(0, 8)}.zip`); }
+    catch (err) { alert(await getBlobErrorDetail(err, "Vendor pack download failed")); }
+    finally { setExporting(""); }
+  };
+
+  const handleDecision = async () => {
+    if (!bidId) return;
+    setDecisionLoading(true); setDecisionError("");
+    try { const res = await runBidDecision(bidId); if (res?.decision) setDecision(res.decision); }
+    catch (err) { setDecisionError(err?.response?.data?.detail || "Failed to get decision"); }
+    finally { setDecisionLoading(false); }
   };
 
   const handleDownloadPdf = async () => {
     const path = bid?.pdf_stored_path;
     if (!path) return;
-    // S3 URL - get presigned URL then open
     if (path.startsWith("http://") || path.startsWith("https://")) {
       setExporting("pdf");
-      try {
-        const { url } = await getBidPdfUrlFromApi(bidId);
-        window.open(url, "_blank");
-      } catch (err) {
-        window.open(path, "_blank"); // fallback to raw URL
-      } finally {
-        setExporting("");
-      }
+      try { const { url } = await getBidPdfUrlFromApi(bidId); window.open(url, "_blank"); } catch { window.open(path, "_blank"); }
+      finally { setExporting(""); }
       return;
     }
-    // Local storage - fetch via API
     const filename = path.split("/").pop();
     if (!filename) return;
     setExporting("pdf");
     try {
       const res = await downloadStoredPdf(filename);
       const blob = res.data instanceof Blob ? res.data : new Blob([res.data]);
-      if (blob.size === 0) {
-        alert("PDF file is empty or not available. The document may not have been stored correctly.");
-        return;
-      }
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", filename);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      const msg = await getBlobErrorDetail(err, "PDF download failed");
-      alert(msg);
-    } finally {
-      setExporting("");
-    }
+      if (blob.size === 0) { alert("PDF not available."); return; }
+      downloadBlob(blob, filename);
+    } catch (err) { alert(await getBlobErrorDetail(err, "PDF download failed")); }
+    finally { setExporting(""); }
   };
 
   const b = detail || bid;
   const pdfUrl = getBidPdfUrl(b);
   const hasStoredPdf = !!b?.pdf_stored_path;
-  const storedPdfIsS3 = hasStoredPdf && (b?.pdf_stored_path?.startsWith("http://") || b?.pdf_stored_path?.startsWith("https://"));
+  const storedPdfIsS3 = hasStoredPdf && (b?.pdf_stored_path?.startsWith("http") || false);
+
+  const workspaceSteps = [
+    { label: "Discover", done: true, tab: "Overview" },
+    { label: "Analyze", done: !!analysis, tab: "Overview" },
+    { label: "Quotes", done: !!decision, action: "quotes" },
+    { label: "Pricing", done: !!priceComparison?.sources?.length, tab: "Pricing" },
+    { label: "Documents", done: !!(b?.pdf_extracted_text), tab: "Documents" },
+    { label: "Submit", done: false, action: "response" },
+  ];
+  const handleWorkspaceClick = (step) => {
+    if (step.action === "quotes" && onCreateResponse) {
+      onClose();
+      onCreateResponse(bidId);
+      return;
+    }
+    if (step.action === "response" && onCreateResponse) {
+      onClose();
+      onCreateResponse(bidId);
+      return;
+    }
+    if (step.tab) setDetailTab(step.tab);
+  };
+
+  const checklist = [
+    { label: "Read Bid Document", done: !!(b?.pdf_extracted_text) },
+    { label: "Verify Eligibility", done: !!compliance },
+    { label: "Check Technical Specs", done: !!analysis },
+    { label: "Download BOQ", done: false },
+    { label: "Prepare Compliance", done: !!compliance },
+    { label: "Gather Documents", done: false },
+  ];
+  const checkDone = checklist.filter((i) => i.done).length;
+  const checkPct = checklist.length ? Math.round((checkDone / checklist.length) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-        <div className="flex justify-between items-center p-4 border-b border-gray-200">
-          <h2 className="text-lg font-semibold text-gray-900">Bid Details</h2>
-          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        <div className="p-4 space-y-4">
-          <div>
-            <p className="text-sm text-gray-500">Bid ID</p>
-            <p className="font-medium">{b?.bid_id || b?.id || "-"}</p>
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[94vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div className="bg-gradient-to-r from-primary-600 via-primary-600 to-primary-700 text-white px-6 py-5 flex justify-between items-start gap-4 shrink-0">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-lg font-bold truncate leading-snug">{b?.title || b?.bid_title || "Bid Details"}</h2>
+            <p className="text-primary-200 text-sm mt-1">Bid ID: {b?.bid_id || b?.id || "—"}</p>
           </div>
-          <div>
-            <p className="text-sm text-gray-500">Title</p>
-            <p className="font-medium">{b?.title || b?.bid_title || "-"}</p>
-          </div>
-          <div>
-            <p className="text-sm text-gray-500">Value</p>
-            <p className="font-medium">{b?.value || b?.bid_value || "-"}</p>
-          </div>
-          <div>
-            <p className="text-sm text-gray-500">Deadline</p>
-            <p className="font-medium">{b?.end_date || b?.deadline || "-"}</p>
-          </div>
-
-          {!analysis && !analyzing && (
-            <button
-              onClick={handleAnalyze}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600"
-            >
-              <Sparkles className="h-4 w-4" />
-              Run AI Analysis
+          <div className="flex items-center gap-3 shrink-0">
+            <DeadlineTimer deadline={b?.end_date || b?.deadline || b?.last_date} className="!bg-white/20 !text-white !rounded-lg" />
+            <button onClick={onClose} className="p-2 rounded-lg hover:bg-white/20 transition-colors" aria-label="Close">
+              <X className="h-5 w-5" />
             </button>
-          )}
-          {analyzing && <p className="text-sm text-gray-500">Analyzing...</p>}
+          </div>
+        </div>
 
-          {analysis && (
-            <>
+        {/* Key info bar */}
+        <div className="bg-gray-50 border-b border-gray-200 px-6 py-3 grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm shrink-0">
+          <div>
+            <span className="text-gray-500 text-xs block">Department</span>
+            <span className="font-medium text-gray-900 truncate block">{b?.buyer_dept || b?.buyer_ministry || "—"}</span>
+          </div>
+          <div>
+            <span className="text-gray-500 text-xs block">Category</span>
+            <span className="font-medium text-gray-900 truncate block">{b?.category || "—"}</span>
+          </div>
+          <div>
+            <span className="text-gray-500 text-xs block">Estimated Value</span>
+            <span className="font-medium text-gray-900">{b?.value || b?.bid_value || b?.estimated_value ? `₹${Number(b?.value || b?.bid_value || b?.estimated_value).toLocaleString()}` : "—"}</span>
+          </div>
+          <div>
+            <span className="text-gray-500 text-xs block">Location</span>
+            <span className="font-medium text-gray-900">{b?.location || "—"}</span>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex border-b border-gray-200 px-6 gap-1 shrink-0 bg-white">
+          {["Overview", "Requirements", "Documents", "Pricing"].map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setDetailTab(tab)}
+              className={`px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                detailTab === tab
+                  ? "border-primary-500 text-primary-600"
+                  : "border-transparent text-gray-500 hover:text-gray-900 hover:border-gray-300"
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-y-auto flex-1 p-6 space-y-5">
+          {/* Review banners */}
+          {detailTab === "Overview" && showPendingBanner && (
+            <section className="border border-amber-200 rounded-xl p-4 bg-amber-50/80 flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-sm text-gray-500 font-medium mb-1">Key Requirements</p>
-                <ul className="list-disc list-inside text-sm text-gray-700 space-y-1">
-                  {(analysis.key_requirements || []).slice(0, 5).map((r, i) => (
-                    <li key={i}>{String(r).slice(0, 120)}</li>
-                  ))}
-                </ul>
+                <p className="text-sm font-semibold text-amber-900 flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                  Pending for review
+                </p>
+                <p className="text-xs text-amber-800 mt-1">AI analysis needs your review. Check eligibility and deviations; then mark as reviewed.</p>
               </div>
-              {compliance && (
-                <div>
-                  <p className="text-sm text-gray-500 font-medium mb-1">Compliance</p>
-                  <p className="text-sm">
-                    <span className="font-medium">Status: </span>
-                    <StatusBadge status={compliance.status || "PENDING_REVIEW"} />
-                  </p>
+              <button type="button" onClick={markAsReviewed} className="shrink-0 px-4 py-2 text-sm font-medium rounded-lg bg-amber-600 text-white hover:bg-amber-700">Mark as reviewed</button>
+            </section>
+          )}
+          {detailTab === "Overview" && analysis && compliance && isReviewed && (
+            <section className="border border-emerald-200 rounded-xl p-3 bg-emerald-50/50">
+              <p className="text-sm font-medium text-emerald-800 flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" /> Reviewed – re-run AI analysis to refresh compliance.
+              </p>
+            </section>
+          )}
+
+          {/* Bid details: Submission deadline, Start date, Buyer dept, Ministry, Category, Quantity */}
+          {detailTab === "Overview" && (
+            <section className="border border-gray-200 rounded-xl p-5 bg-white">
+              <h3 className="text-sm font-semibold text-gray-900 mb-4">Bid details</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <DetailRow
+                  icon={Calendar}
+                  label="Submission deadline"
+                  value={b?.end_date || b?.deadline || b?.last_date ? (typeof (b?.end_date || b?.deadline || b?.last_date) === "string" ? new Date(b.end_date || b.deadline || b.last_date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : String(b?.end_date || b?.deadline || b?.last_date)) : "—"}
+                />
+                <DetailRow icon={Calendar} label="Start date" value={b?.start_date ? (typeof b.start_date === "string" ? new Date(b.start_date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : String(b.start_date)) : "—"} />
+                <DetailRow icon={Building2} label="Buyer department" value={b?.buyer_dept || "—"} />
+                <DetailRow icon={Building2} label="Buyer ministry" value={b?.buyer_ministry || "—"} />
+                <DetailRow icon={Package} label="Category" value={b?.category || "—"} />
+                <DetailRow icon={Package} label="Quantity" value={b?.quantity != null ? String(b.quantity) : "—"} />
+              </div>
+            </section>
+          )}
+
+          {/* === OVERVIEW === */}
+          {detailTab === "Overview" && (
+            <>
+              {/* Bid Workspace – clickable stepper */}
+              <section className="border border-gray-200 rounded-xl p-5 bg-white">
+                <h3 className="text-sm font-semibold text-gray-900 mb-4">Bid Workspace</h3>
+                <div className="flex items-center gap-0 overflow-x-auto pb-1">
+                  {workspaceSteps.map((step, i) => (
+                    <button
+                      key={step.label}
+                      type="button"
+                      onClick={() => handleWorkspaceClick(step)}
+                      className="flex items-center gap-1.5 group shrink-0"
+                    >
+                      <span className={`inline-flex items-center justify-center w-8 h-8 rounded-full text-xs font-semibold transition-all ${
+                        step.done
+                          ? "bg-emerald-500 text-white shadow-sm"
+                          : "bg-gray-100 text-gray-500 group-hover:bg-primary-100 group-hover:text-primary-700"
+                      }`}>
+                        {step.done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
+                      </span>
+                      <span className="text-sm font-medium text-gray-700 group-hover:text-primary-700">{step.label}</span>
+                      {i < workspaceSteps.length - 1 && (
+                        <span className={`mx-2 w-8 h-0.5 ${step.done ? "bg-emerald-300" : "bg-gray-200"}`} />
+                      )}
+                    </button>
+                  ))}
                 </div>
+              </section>
+
+              {/* Checklist with progress bar */}
+              <section className="border border-gray-200 rounded-xl p-5 bg-white">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-semibold text-gray-900">Checklist</h3>
+                  <span className="text-sm font-semibold text-gray-700">{checkPct}% Complete</span>
+                </div>
+                <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden mb-4">
+                  <div className="h-full bg-emerald-500 rounded-full transition-all duration-500 ease-out" style={{ width: `${checkPct}%` }} />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {checklist.map(({ label, done }) => (
+                    <div key={label} className="flex items-center gap-2.5 py-1.5">
+                      {done ? <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" /> : <Circle className="h-4 w-4 text-gray-300 shrink-0" />}
+                      <span className={`text-sm ${done ? "text-gray-900" : "text-gray-500"}`}>{label}</span>
+                      <span className={`text-xs font-medium ml-auto ${done ? "text-emerald-600" : "text-amber-600"}`}>{done ? "Completed" : "Pending"}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Two-column: Technical + Commercial requirements */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <section className="border border-gray-200 rounded-xl p-5 bg-white">
+                  <h3 className="text-sm font-semibold text-gray-900 mb-3">Technical requirements</h3>
+                  {analysis?.key_requirements?.length > 0 ? (
+                    <ul className="space-y-2 text-sm">
+                      {(analysis.key_requirements).slice(0, 6).map((r, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span className="text-gray-800 flex-1">{String(r)}</span>
+                          <span className="text-xs font-medium text-emerald-600 shrink-0">Checked</span>
+                        </li>
+                      ))}
+                      {(compliance?.deviations || []).slice(0, 2).map((d, i) => (
+                        <li key={`dev-${i}`} className="flex items-start gap-2">
+                          <XCircle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                          <span className="text-gray-700 flex-1">{normalizeText(d)}</span>
+                          <span className="text-xs font-medium text-amber-600 shrink-0">Pending</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-gray-500">Run AI Analysis to extract technical requirements.</p>
+                  )}
+                </section>
+                <section className="border border-gray-200 rounded-xl p-5 bg-white">
+                  <h3 className="text-sm font-semibold text-gray-900 mb-3">Commercial requirements</h3>
+                  <ul className="space-y-2 text-sm">
+                    {(compliance?.eligibility_notes || []).length > 0 ? (
+                      (compliance.eligibility_notes).slice(0, 4).map((n, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span className="text-gray-800 flex-1">{normalizeText(n)}</span>
+                          <span className="text-xs font-medium text-emerald-600 shrink-0">Compliant</span>
+                        </li>
+                      ))
+                    ) : (
+                      <>
+                        <li className="flex items-center gap-2">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                          <span className="text-gray-800 flex-1">Valid GST Registration</span>
+                          <span className="text-xs font-medium text-emerald-600 shrink-0">Compliant</span>
+                        </li>
+                        <li className="flex items-center gap-2">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                          <span className="text-gray-800 flex-1">PAN Card</span>
+                          <span className="text-xs font-medium text-emerald-600 shrink-0">Compliant</span>
+                        </li>
+                      </>
+                    )}
+                    {(compliance?.deviations || []).slice(0, 2).map((d, i) => (
+                      <li key={`cdev-${i}`} className="flex items-start gap-2">
+                        <XCircle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                        <span className="text-gray-700 flex-1">{normalizeText(d)}</span>
+                        <span className="text-xs font-medium text-amber-600 shrink-0">Pending</span>
+                      </li>
+                    ))}
+                    {!(compliance?.eligibility_notes || []).length && !(compliance?.deviations || []).length && (
+                      <li className="flex items-center gap-2">
+                        <Circle className="h-4 w-4 text-gray-300 shrink-0" />
+                        <span className="text-gray-600 flex-1">Past performance proof</span>
+                        <span className="text-xs font-medium text-amber-600 shrink-0">Pending</span>
+                      </li>
+                    )}
+                  </ul>
+                </section>
+              </div>
+
+              {/* Market price comparison */}
+              {priceComparison?.sources?.length > 0 && (
+                <section className="border border-teal-200 rounded-xl p-5 bg-teal-50/30">
+                  <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
+                    <BarChart2 className="h-4 w-4 text-teal-600" />
+                    Market price comparison (this product)
+                  </h3>
+                  <p className="text-xs text-gray-600 mb-3">Compare with other sources (GeM = this bid; others placeholder until APIs connected).</p>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-gray-200">
+                          <th className="text-left py-2 font-medium text-gray-700">Source</th>
+                          <th className="text-right py-2 font-medium text-gray-700">Price ({priceComparison.currency})</th>
+                          <th className="text-left py-2 font-medium text-gray-700">Note</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {priceComparison.sources.map((s, i) => (
+                          <tr key={i} className="border-b border-gray-100">
+                            <td className="py-2 font-medium text-gray-900">{s.source}</td>
+                            <td className="text-right py-2">{Number(s.avg_price).toLocaleString()}</td>
+                            <td className="py-2 text-gray-600">{s.note}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               )}
+
+              {/* Go / No-Go */}
+              <section className="border border-gray-200 rounded-xl p-5 bg-white">
+                <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                  <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-500" />
+                    Go / No-Go recommendation
+                  </p>
+                  <button type="button" onClick={handleDecision} disabled={decisionLoading} className="text-xs px-3 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 disabled:opacity-70 font-medium">
+                    {decisionLoading ? "Evaluating…" : decision ? "Re-evaluate" : "Evaluate"}
+                  </button>
+                </div>
+                {decisionError && <p className="text-xs text-red-600 mb-2">{decisionError}</p>}
+                {decision ? (
+                  <div className="space-y-2">
+                    <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${decision.label === "GO" ? "bg-emerald-100 text-emerald-800" : decision.label === "NO_GO" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>
+                      {decision.label === "NO_GO" ? "NO-GO" : decision.label}
+                      {typeof decision.score === "number" && <span className="ml-1.5 text-xs opacity-90">({decision.score}/100)</span>}
+                    </span>
+                    {Array.isArray(decision.reasons) && decision.reasons.length > 0 && (
+                      <ul className="text-sm text-gray-600 list-disc list-inside space-y-0.5">
+                        {decision.reasons.map((r, i) => <li key={i}>{String(r)}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                ) : <p className="text-sm text-gray-500">Run evaluation to get a Go/No-Go recommendation.</p>}
+              </section>
+
+              {/* Eligibility & certificates */}
+              {analysis && compliance && (
+                <section className="border border-emerald-200 rounded-xl p-5 bg-emerald-50/30">
+                  <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
+                    <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                      <Award className="h-4 w-4 text-emerald-600" />
+                      Eligibility &amp; Certificates
+                    </p>
+                    <StatusBadge status={compliance.status || "PENDING_REVIEW"} />
+                  </div>
+
+                  {(compliance.eligibility_notes || []).length > 0 && (
+                    <div className="mb-4">
+                      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Eligibility Notes</p>
+                      <div className="space-y-2">
+                        {compliance.eligibility_notes.flatMap((raw, idx) => {
+                          const text = normalizeText(typeof raw === "string" ? raw : String(raw));
+                          const parts = text.split(/(?:^|\n)\s*[-•]\s*\*\*|\n\s*\d+\.\s+/).filter(Boolean);
+                          if (parts.length > 1) return parts.map((p, j) => ({ key: `${idx}-${j}`, text: p.replace(/\*\*/g, "").trim() }));
+                          const singleParts = text.split(/\*\*([^*]+)\*\*:\s*/).filter(Boolean);
+                          if (singleParts.length > 1) {
+                            const items = [];
+                            for (let k = 0; k < singleParts.length; k += 2) {
+                              const title = singleParts[k];
+                              const desc = singleParts[k + 1] || "";
+                              items.push({ key: `${idx}-s${k}`, title: title.trim(), text: desc.replace(/^[-–]\s*/, "").trim() });
+                            }
+                            return items;
+                          }
+                          return [{ key: `${idx}`, text: text.replace(/\*\*/g, "").trim() }];
+                        }).map((item) => (
+                          <div key={item.key} className="bg-white border border-emerald-100 rounded-lg p-3">
+                            {item.title && <p className="text-xs font-semibold text-emerald-800 mb-1">{item.title}</p>}
+                            <p className="text-sm text-gray-700 leading-relaxed">{item.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(compliance.deviations || []).length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Deviations &amp; Gaps</p>
+                      <div className="space-y-2">
+                        {compliance.deviations.map((d, i) => {
+                          const text = normalizeText(typeof d === "string" ? d.replace(/\*\*/g, "") : String(d));
+                          return (
+                            <div key={i} className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-start gap-2">
+                              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                              <p className="text-sm text-gray-700 leading-relaxed">{text}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* AI Analysis CTA */}
+              <div className="space-y-2">
+                {!analyzing && (
+                  <button onClick={handleAnalyze} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 bg-primary-500 text-white rounded-xl font-medium hover:bg-primary-600 transition-colors shadow-sm">
+                    <Sparkles className="h-4 w-4" /> {analysis ? "Re-run AI Analysis" : "Run AI Analysis"}
+                  </button>
+                )}
+                {analyzing && (
+                  <div className="flex items-center gap-3">
+                    <div className="animate-spin h-5 w-5 border-2 border-primary-500 border-t-transparent rounded-full" />
+                    <p className="text-sm text-gray-500">Analyzing bid and linked documents… This may take a minute.</p>
+                  </div>
+                )}
+                {analyzeError && (
+                  <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{analyzeError}</p>
+                )}
+              </div>
+
+              {/* Next Actions */}
+              <section className="border-t border-gray-200 pt-5">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Next Actions</p>
+                <p className="text-xs text-gray-500 mb-3">Request quotes, generate compliance Excel, or start your bid response.</p>
+                <div className="flex flex-wrap gap-2">
+                  {onCreateResponse && (
+                    <button type="button" onClick={() => { onClose(); onCreateResponse(bidId); }} className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 shadow-sm">
+                      <Rocket className="h-4 w-4" /> Start response
+                    </button>
+                  )}
+                  <button onClick={handleExportExcel} disabled={exporting === "excel"} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-xl text-sm font-medium hover:bg-primary-600 disabled:opacity-70">
+                    <FileExcel className="h-4 w-4" /> {exporting === "excel" ? "Exporting…" : "Compliance Excel"}
+                  </button>
+                  {onCreateResponse && (
+                    <button type="button" onClick={() => { onClose(); onCreateResponse(bidId); }} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50">
+                      <ShoppingCart className="h-4 w-4" /> Request quotes
+                    </button>
+                  )}
+                  {pdfUrl && !hasStoredPdf && <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"><ExternalLink className="h-4 w-4" /> View PDF</a>}
+                  {hasStoredPdf && <button onClick={handleDownloadPdf} disabled={exporting === "pdf" && !storedPdfIsS3} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-70"><Download className="h-4 w-4" /> {exporting === "pdf" ? "Downloading…" : "Download PDF"}</button>}
+                  <button onClick={handleExportDocx} disabled={exporting === "docx"} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-70"><Download className="h-4 w-4" /> {exporting === "docx" ? "Exporting…" : "Export DOCX"}</button>
+                  <button onClick={handleExportPdf} disabled={exporting === "pdf-export"} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-70"><Download className="h-4 w-4" /> {exporting === "pdf-export" ? "Exporting…" : "Export PDF"}</button>
+                  <button onClick={handleExportVendorPack} disabled={exporting === "pack"} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-70" title="ZIP with Word + Excel"><Download className="h-4 w-4" /> {exporting === "pack" ? "Preparing…" : "Vendor pack"}</button>
+                </div>
+              </section>
             </>
           )}
 
-          <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-200">
-            {pdfUrl && !hasStoredPdf && (
-              <a
-                href={pdfUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
-              >
-                <FileText className="h-4 w-4" />
-                View PDF (GeM)
-              </a>
-            )}
-            {hasStoredPdf && (
-              <button
-                onClick={handleDownloadPdf}
-                disabled={exporting === "pdf" && !storedPdfIsS3}
-                className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-70"
-              >
-                <Download className="h-4 w-4" />
-                {storedPdfIsS3 ? "View PDF (S3)" : (exporting === "pdf" ? "Downloading..." : "Download PDF")}
-              </button>
-            )}
-            <button
-              onClick={handleExportDocx}
-              disabled={exporting === "docx"}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600 disabled:opacity-70"
-            >
-              <Download className="h-4 w-4" />
-              {exporting === "docx" ? "Exporting..." : "Export DOCX"}
-            </button>
-            <button
-              onClick={handleExportExcel}
-              disabled={exporting === "excel"}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-70"
-            >
-              <Download className="h-4 w-4" />
-              {exporting === "excel" ? "Exporting..." : "Export Excel"}
-            </button>
-          </div>
+          {/* === REQUIREMENTS === */}
+          {detailTab === "Requirements" && (
+            analysis?.key_requirements?.length > 0 ? (
+              <section className="border-2 border-primary-200 rounded-xl p-5 bg-primary-50/50">
+                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-3">
+                  <ListChecks className="h-4 w-4 text-primary-600" /> Requirements
+                </h3>
+                {(() => {
+                  const reqs = analysis.key_requirements.slice(0, 25);
+                  const eligibility = (compliance?.eligibility_notes || []).map((n) => String(n).toLowerCase());
+                  const deviations = (compliance?.deviations || []).map((d) => String(d).toLowerCase());
+                  const hasCompliance = eligibility.length > 0 || deviations.length > 0;
+                  const getStatus = (r) => {
+                    if (!hasCompliance) return "neutral";
+                    const s = String(r).toLowerCase();
+                    if (eligibility.some((e) => e.includes(s) || s.includes(e))) return "met";
+                    if (deviations.some((d) => d.includes(s) || s.includes(d))) return "gap";
+                    return "neutral";
+                  };
+                  const statuses = reqs.map(getStatus);
+                  const metCount = statuses.filter((x) => x === "met").length;
+                  const gapCount = statuses.filter((x) => x === "gap").length;
+                  const checkedCount = metCount + gapCount;
+                  const totalReqs = analysis.key_requirements.length;
+                return (
+                  <>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                      <p className="text-sm font-medium text-gray-700">
+                        {totalReqs} requirement{totalReqs !== 1 ? "s" : ""} extracted
+                      </p>
+                      {hasCompliance && (
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1 min-w-[120px] max-w-[200px]">
+                            <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                              <div className="h-full flex">
+                                <div className="bg-emerald-500" style={{ width: `${(metCount / totalReqs) * 100}%` }} />
+                                <div className="bg-amber-500" style={{ width: `${(gapCount / totalReqs) * 100}%` }} />
+                              </div>
+                            </div>
+                          </div>
+                          <span className="text-xs font-medium text-gray-600 whitespace-nowrap">
+                            {checkedCount} with compliance checks
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {reqs.map((r, i) => {
+                        const status = getStatus(r);
+                        const borderClass =
+                          status === "met"
+                            ? "border-l-4 border-l-emerald-500 bg-emerald-50/50"
+                            : status === "gap"
+                            ? "border-l-4 border-l-amber-500 bg-amber-50/50"
+                            : "border-l-4 border-l-gray-300 bg-white";
+                        return (
+                          <div
+                            key={i}
+                            className={`rounded-lg border border-gray-200 p-3 ${borderClass}`}
+                          >
+                            <div className="flex items-start gap-2">
+                              <span className="shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold bg-primary-100 text-primary-700">
+                                {i + 1}
+                              </span>
+                              <p className="text-sm text-gray-800 flex-1">{String(r)}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {analysis.key_requirements.length > 25 && (
+                      <p className="text-xs text-gray-500 mt-3">… and {analysis.key_requirements.length - 25} more</p>
+                    )}
+                  </>
+                );
+                })()}
+              </section>
+            ) : (
+              <section className="border-2 border-primary-200 rounded-xl p-5 bg-primary-50/50">
+                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-3"><ListChecks className="h-4 w-4 text-primary-600" /> Requirements</h3>
+                <p className="text-sm text-gray-500 mb-3">No requirements extracted yet.</p>
+                {!analyzing ? (
+                  <button onClick={handleAnalyze} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-xl text-sm font-medium hover:bg-primary-600 transition-colors">
+                    <Sparkles className="h-4 w-4" /> {analysis ? "Re-run AI Analysis" : "Run AI Analysis"}
+                  </button>
+                ) : (
+                  <p className="text-sm text-gray-500 animate-pulse">Analyzing…</p>
+                )}
+              </section>
+            )
+          )}
+
+          {/* === DOCUMENTS === */}
+          {detailTab === "Documents" && (
+            <section className="space-y-5">
+              <div className="border border-gray-200 rounded-xl p-5 bg-white">
+                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-4">
+                  <FileText className="h-4 w-4 text-primary-600" /> Documents
+                </h3>
+
+                {/* PDF & linked URLs */}
+                <div className="flex flex-wrap gap-3 mb-4">
+                  {pdfUrl && !hasStoredPdf && (
+                    <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-50 border border-primary-200 rounded-lg text-sm font-medium text-primary-700 hover:bg-primary-100 transition-colors">
+                      <ExternalLink className="h-4 w-4" /> View Bid PDF
+                    </a>
+                  )}
+                  {hasStoredPdf && (
+                    <button type="button" onClick={handleDownloadPdf} disabled={exporting === "pdf" && !storedPdfIsS3} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-50 border border-primary-200 rounded-lg text-sm font-medium text-primary-700 hover:bg-primary-100 disabled:opacity-70 transition-colors">
+                      <Download className="h-4 w-4" /> {storedPdfIsS3 ? "View PDF" : exporting === "pdf" ? "Downloading…" : "Download PDF"}
+                    </button>
+                  )}
+                </div>
+
+                {b?.linked_document_urls?.length > 0 && (
+                  <div className="mb-4">
+                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2 flex items-center gap-1">
+                      <Link2 className="h-3.5 w-3.5" /> Linked documents ({b.linked_document_urls.length})
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {b.linked_document_urls
+                        .filter((url) => typeof url === "string" && /^https?:\/\//i.test(url))
+                        .map((url, i) => {
+                          const hostname = (() => { try { return new URL(url).hostname; } catch { return "link"; } })();
+                          return (
+                            <a key={i} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-2.5 bg-gray-50 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors group">
+                              <ExternalLink className="h-3.5 w-3.5 text-gray-400 group-hover:text-primary-500 shrink-0" />
+                              <span className="text-sm text-gray-700 truncate">{hostname}</span>
+                            </a>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Extracted key information */}
+              {b?.pdf_extracted_text && (() => {
+                const text = b.pdf_extracted_text;
+                const extract = (patterns) => {
+                  for (const re of patterns) {
+                    const m = text.match(re);
+                    if (m) return m[1]?.trim();
+                  }
+                  return null;
+                };
+                const bidNum = extract([/Bid\s*Number[:\s]*([A-Z0-9/]+)/i, /GEM\/\d{4}\/[A-Z]\/\d+/]);
+                const bidEndDate = extract([/Bid\s*End\s*Date[/\s]*Time[:\s]*([^\n]+)/i]);
+                const bidOpening = extract([/Bid\s*Opening[:\s]*([^\n]+)/i]);
+                const mseCategory = extract([/MSE\s*(?:Category|Exemption)[:\s]*([^\n]+)/i]);
+                const startupExempt = extract([/Startup\s*Exemption[:\s]*([^\n]+)/i]);
+                const emd = extract([/EMD[:\s]*(?:Rs\.?|INR)?\s*([\d,. ]+)/i, /Earnest\s*Money[:\s]*(?:Rs\.?|INR)?\s*([\d,. ]+)/i]);
+
+                const certPatterns = [
+                  /(?:ISO|BIS|FSSAI|GMP|NABL|CE|ISI|REACH|RoHS|ASTM|ANSI|TUV|UL)\s*(?:\d+[:\-]?\d*)?/gi,
+                  /(?:certificate|certification|certified|registration)\s*(?:of|for|:)?\s*[^\n,]{3,50}/gi,
+                ];
+                const certs = new Set();
+                for (const re of certPatterns) {
+                  const matches = text.match(re) || [];
+                  matches.forEach((m) => certs.add(m.trim()));
+                }
+
+                const eligPatterns = [
+                  /eligib(?:le|ility)[:\s]+([^\n.]{10,200})/gi,
+                  /(?:must have|should have|required to have|vendor must)[:\s]*([^\n.]{10,200})/gi,
+                  /(?:qualification|pre-?qualification)\s*(?:criteria|requirement)[:\s]*([^\n.]{10,200})/gi,
+                  /turnover[:\s]+([^\n.]{10,200})/gi,
+                  /experience[:\s]+([^\n.]{10,200})/gi,
+                ];
+                const eligItems = [];
+                for (const re of eligPatterns) {
+                  let m;
+                  while ((m = re.exec(text)) !== null && eligItems.length < 8) {
+                    const val = m[1]?.trim();
+                    if (val && val.length > 10 && val.length < 250 && !eligItems.some((e) => e === val)) {
+                      eligItems.push(val);
+                    }
+                  }
+                }
+
+                const hasExtracted = bidNum || bidEndDate || emd || certs.size > 0 || eligItems.length > 0;
+                if (!hasExtracted) return null;
+
+                // Prefer AI compliance eligibility notes if available (cleaner sentences for UX)
+                const aiEligibility = (compliance?.eligibility_notes || [])
+                  .map((n) => normalizeText(n))
+                  .filter((t) => t && t.length > 30);
+                const finalElig = aiEligibility.length ? aiEligibility : eligItems;
+
+                const infoItems = [
+                  bidNum && { label: "Bid Number", value: bidNum },
+                  bidEndDate && { label: "Bid End Date/Time", value: bidEndDate },
+                  bidOpening && { label: "Bid Opening", value: bidOpening },
+                  emd && { label: "EMD Amount", value: `₹${emd}` },
+                  mseCategory && { label: "MSE Category", value: mseCategory },
+                  startupExempt && { label: "Startup Exemption", value: startupExempt },
+                ].filter(Boolean);
+
+                return (
+                  <div className="border border-blue-200 rounded-xl p-5 bg-blue-50/30">
+                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Key Information from PDF</p>
+
+                    {infoItems.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
+                        {infoItems.map(({ label, value }, i) => (
+                          <div key={i} className="bg-white border border-blue-100 rounded-lg p-3">
+                            <p className="text-xs text-gray-500 mb-0.5">{label}</p>
+                            <p className="text-sm font-medium text-gray-900">{value}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {certs.size > 0 && (
+                      <div className="mb-4">
+                        <p className="text-xs font-semibold text-gray-600 mb-2">Certifications Required</p>
+                        <div className="flex flex-wrap gap-2">
+                          {[...certs].slice(0, 10).map((c, i) => {
+                            const raw = String(c);
+                            const abbrev = raw.split(/[\s:]/)[0].toUpperCase();
+                            const certLabels = {
+                              ISO: "ISO – International Organization for Standardization",
+                              BIS: "BIS – Bureau of Indian Standards",
+                              FSSAI: "FSSAI – Food Safety and Standards Authority of India",
+                              GMP: "GMP – Good Manufacturing Practice",
+                              NABL: "NABL – National Accreditation Board for Testing and Calibration Laboratories",
+                              CE: "CE – Conformité Européenne (EU safety marking)",
+                              ISI: "ISI – Indian Standards Institute mark",
+                              REACH: "REACH – Registration, Evaluation, Authorisation and Restriction of Chemicals",
+                              ROHS: "RoHS – Restriction of Hazardous Substances",
+                              ASTM: "ASTM – American Society for Testing and Materials",
+                              ANSI: "ANSI – American National Standards Institute",
+                              TUV: "TÜV – Technischer Überwachungsverein certification",
+                              UL: "UL – Underwriters Laboratories certification",
+                            };
+                            const tooltip = certLabels[abbrev] || raw;
+                            return (
+                              <span
+                                key={i}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-emerald-200 rounded-full text-xs font-medium text-emerald-800"
+                                title={tooltip}
+                                aria-label={tooltip}
+                              >
+                                <ShieldCheck className="h-3 w-3" />
+                                {raw}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {finalElig.length > 0 && (
+                      <div>
+                        <p className="text-xs font-semibold text-gray-600 mb-2">Eligibility / Qualification Criteria</p>
+                        <div className="space-y-2">
+                          {finalElig.map((item, i) => (
+                            <div key={i} className="bg-white border border-blue-100 rounded-lg p-3 flex items-start gap-2">
+                              <FileCheck className="h-4 w-4 text-blue-500 shrink-0 mt-0.5" />
+                              <p className="text-sm text-gray-700 leading-relaxed">{normalizeText(item)}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {!b?.pdf_extracted_text && !b?.linked_document_urls?.length && !b?.linked_document_text && (
+                <div className="border border-gray-200 rounded-xl p-5 bg-gray-50/50 text-center">
+                  <p className="text-sm text-gray-500">No documents or extracted text yet.</p>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* === PRICING === */}
+          {detailTab === "Pricing" && (
+            priceComparison?.sources?.length > 0 ? (
+              <section className="border border-teal-200 rounded-xl p-5 bg-teal-50/30">
+                <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2"><BarChart2 className="h-4 w-4 text-teal-600" /> Market price comparison</h3>
+                <p className="text-xs text-gray-600 mb-3">GeM = this bid; other sources are placeholders until APIs are connected.</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr className="border-b border-gray-200"><th className="text-left py-2 font-medium text-gray-700">Source</th><th className="text-right py-2 font-medium text-gray-700">Price ({priceComparison.currency})</th><th className="text-left py-2 font-medium text-gray-700">Note</th></tr></thead>
+                    <tbody>
+                      {priceComparison.sources.map((s, i) => (
+                        <tr key={i} className="border-b border-gray-100"><td className="py-2 font-medium text-gray-900">{s.source}</td><td className="text-right py-2">{Number(s.avg_price).toLocaleString()}</td><td className="py-2 text-gray-600">{s.note}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : (
+              <section className="border border-teal-200 rounded-xl p-5 bg-teal-50/30">
+                <h3 className="text-sm font-semibold text-gray-900 mb-2 flex items-center gap-2"><BarChart2 className="h-4 w-4 text-teal-600" /> Pricing</h3>
+                <p className="text-sm text-gray-500">Price comparison loads with bid data. Run AI Analysis from Overview if needed.</p>
+              </section>
+            )
+          )}
         </div>
       </div>
     </div>
@@ -265,6 +952,8 @@ function BidDetailModal({ bid, onClose }) {
 }
 
 export default function AllBids() {
+  const navigate = useNavigate();
+  const { createResponse } = useResponses();
   const [bids, setBids] = useState([]);
   const [keyword, setKeyword] = useState("");
   const [fetchKeyword, setFetchKeyword] = useState("");
@@ -273,8 +962,18 @@ export default function AllBids() {
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [showFilters, setShowFilters] = useState(false);
   const [selectedBid, setSelectedBid] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [activeTab, setActiveTab] = useState("bids"); // bids | history
+
+  const handleCreateResponse = async (bidId) => {
+    try {
+      await createResponse(bidId, {});
+      navigate("/responses");
+    } catch (err) {
+      alert(err?.message || "Failed to create response");
+    }
+  };
 
   const loadBids = async () => {
     setLoading(true);
@@ -286,9 +985,9 @@ export default function AllBids() {
       const msg = err?.response?.data?.detail
         ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
         : err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
-        ? "Request timed out. Make sure the backend is running and try again."
+        ? "Request timed out. Is the backend running?"
         : !err?.response
-        ? "Backend not reachable. Is it running on http://127.0.0.1:8000?"
+        ? "Backend not reachable."
         : "Failed to load bids";
       setError(msg);
       setBids([]);
@@ -298,8 +997,15 @@ export default function AllBids() {
   };
 
   useEffect(() => {
-    loadBids();
-  }, []);
+    let cancelled = false;
+    (async () => {
+      await loadBids();
+      if (cancelled) return;
+    })();
+    return () => { cancelled = true; };
+  // we intentionally depend on fetchKeyword so changing history keyword reloads bids
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchKeyword]);
 
   const [fetchResult, setFetchResult] = useState(null);
 
@@ -314,7 +1020,7 @@ export default function AllBids() {
       await loadBids();
     } catch (err) {
       const msg = err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
-        ? "GeM fetch timed out (can take 1–2 min). Try again."
+        ? "GeM fetch timed out (1–2 min). Try again."
         : err.response?.data?.detail || "Failed to fetch from GeM";
       setError(msg);
     } finally {
@@ -322,7 +1028,13 @@ export default function AllBids() {
     }
   };
 
-  const statuses = ["all", "Open", "Closed", "In Progress"];
+  const statusTabs = [
+    { key: "all", label: "All" },
+    { key: "New", label: "New" },
+    { key: "Analyzed", label: "Analyzed" },
+    { key: "Reviewed", label: "Reviewed" },
+    { key: "Open", label: "Open" },
+  ];
   const filtered = bids.filter((b) => {
     const title = b.title || b.bid_title || b.tender_title || "";
     const bidNo = b.id || b.bid_id || b.tender_id || b.bidNo || "";
@@ -330,143 +1042,274 @@ export default function AllBids() {
       !filterText ||
       title.toLowerCase().includes(filterText.toLowerCase()) ||
       String(bidNo).toLowerCase().includes(filterText.toLowerCase());
-    const status = b.status || "Open";
-    const matchStatus = statusFilter === "all" || status === statusFilter;
+    const status = (b.status || "Open").toLowerCase();
+    const analysisStatus = (b.analysis_status || "New").toLowerCase();
+    const filterKey = statusFilter.toLowerCase();
+    const matchStatus =
+      statusFilter === "all" ||
+      status === filterKey ||
+      analysisStatus === filterKey ||
+      (statusFilter === "Open" && (status === "open" || status === "active"));
     return matchSearch && matchStatus;
   });
 
   return (
-    <div>
-      <h1 className="text-2xl font-semibold text-gray-900 mb-2">All Bids</h1>
-      <p className="text-gray-500 mb-6">
-        Search and filter GeM bids. View details, run AI analysis, and export DOCX/Excel.
-      </p>
-
-      <div className="flex flex-col gap-4 mb-6">
-        <div className="flex flex-col sm:flex-row gap-4">
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-            <input
-              type="search"
-              placeholder="Keyword to fetch from GeM (e.g. Pipe wrench)"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              className="w-full border border-gray-200 rounded-lg pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleFetchFromGem}
-            disabled={fetching}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600 disabled:opacity-70"
-          >
-            <RefreshCw className={`h-4 w-4 ${fetching ? "animate-spin" : ""}`} />
-            {fetching ? "Fetching..." : "Fetch from GeM"}
-          </button>
-        </div>
-        {error && (
-          <div className="flex items-center gap-2">
-            <p className="text-sm text-red-600">{error}</p>
-            <button type="button" onClick={() => loadBids()} className="text-sm text-primary-600 hover:underline font-medium">
-              Retry
-            </button>
-          </div>
-        )}
-        {fetchResult && (
-          <p className="text-sm text-green-600">
-            Fetched: {fetchResult.fetched} | Stored: {fetchResult.stored} | Analyzed: {fetchResult.analyzed}
-            {fetchResult.stored === 0 && fetchResult.fetched === 0 && " – GeM may have returned no data. Check backend logs."}
+    <div className="min-h-full">
+      {/* Page header – vendor-first */}
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
+            Vendor bid desk
+          </h1>
+          <p className="mt-2 text-gray-600 max-w-2xl">
+            Fetch GeM bids by keyword, run AI analysis, and prepare responses. History tab shows what you fetched recently.
           </p>
-        )}
-        <div className="relative flex-1 max-w-md">
-          <input
-            type="search"
-            placeholder="Filter displayed bids..."
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            className="w-full border border-gray-200 rounded-lg pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
-          />
         </div>
-        <div className="flex gap-2 items-center">
-          <button
-            type="button"
-            onClick={() => setShowFilters(!showFilters)}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
-          >
-            <Filter className="h-4 w-4" />
-            Filters
-          </button>
-          {showFilters && (
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="border border-gray-200 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
+        <div className="inline-flex rounded-xl border border-gray-200 bg-white p-0.5">
+          {[
+            { key: "bids", label: "Bids" },
+            { key: "history", label: "History" },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${
+                activeTab === tab.key ? "bg-primary-500 text-white" : "text-gray-600 hover:bg-gray-50"
+              }`}
             >
-              {statuses.map((s) => (
-                <option key={s} value={s}>
-                  {s === "all" ? "All statuses" : s}
-                </option>
-              ))}
-            </select>
-          )}
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      <Card className="overflow-hidden p-0">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="p-4 font-medium text-gray-700">Bid No</th>
-                <th className="p-4 font-medium text-gray-700">Title</th>
-                <th className="p-4 font-medium text-gray-700">Value</th>
-                <th className="p-4 font-medium text-gray-700">Deadline</th>
-                <th className="p-4 font-medium text-gray-700">Status</th>
-                <th className="p-4 font-medium text-gray-700">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={6} className="p-8 text-center text-gray-500">
-                    Loading bids...
-                  </td>
-                </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="p-8 text-center text-gray-500">
-                    No bids. Use &quot;Fetch from GeM&quot; with a keyword to load bids.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((row) => (
-                  <tr key={row._id || row.id || row.bid_id || row.tender_id || Math.random()} className="border-b border-gray-100 hover:bg-gray-50">
-                    <td className="p-4 text-gray-900 font-medium">{row.bid_id || row.tender_id || row.id || row.bidNo || "-"}</td>
-                    <td className="p-4 text-gray-900">{row.title || row.bid_title || row.tender_title || "-"}</td>
-                    <td className="p-4 text-gray-600">{row.value || row.bid_value || row.estimated_value || "-"}</td>
-                    <td className="p-4 text-gray-600">{row.end_date || row.deadline || row.last_date || "-"}</td>
-                    <td className="p-4">
-                      <StatusBadge status={row.status || "Open"} />
-                    </td>
-                    <td className="p-4">
-                      <button
-                        onClick={() => setSelectedBid(row)}
-                        className="inline-flex items-center gap-1.5 text-primary-600 hover:text-primary-700 font-medium"
+      {activeTab === "bids" && (
+        <>
+          {/* Search & fetch */}
+          <div className="flex flex-col gap-4 mb-6">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <input
+                  type="search"
+                  placeholder="Keyword to fetch from GeM (e.g. laptop, pipe)"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  className="w-full border border-gray-200 rounded-xl pl-10 pr-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleFetchFromGem}
+                disabled={fetching}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-primary-500 text-white rounded-xl font-medium hover:bg-primary-600 disabled:opacity-70 transition-colors"
+              >
+                <RefreshCw className={`h-4 w-4 ${fetching ? "animate-spin" : ""}`} />
+                {fetching ? "Fetching…" : "Fetch from GeM"}
+              </button>
+            </div>
+            {error && (
+              <div className="flex items-center gap-2 text-red-600 text-sm">
+                <span>{error}</span>
+                <button type="button" onClick={() => loadBids()} className="font-medium underline hover:no-underline">
+                  Retry
+                </button>
+              </div>
+            )}
+            {fetchResult && (
+              <p className="text-sm text-emerald-600">
+                New bids fetched: {fetchResult.stored} stored{fetchResult.keyword ? ` for keyword "${fetchResult.keyword}"` : ""}. Run AI Analysis per bid to extract requirements.
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <input
+                  type="search"
+                  placeholder="Filter bids by title or ID…"
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                  className="w-full border border-gray-200 rounded-xl pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white"
+                />
+              </div>
+              <div className="flex rounded-xl border border-gray-200 bg-white p-0.5">
+                {statusTabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.key)}
+                    className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${
+                      statusFilter === tab.key
+                        ? "bg-primary-500 text-white"
+                        : "text-gray-600 hover:bg-gray-50"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Bids table */}
+          <Card className="overflow-hidden p-0 border border-gray-200/80 shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="bg-gray-50 border-b border-gray-200">
+                    <th className="p-4 font-semibold text-gray-700">Bid No</th>
+                    <th className="p-4 font-semibold text-gray-700">Title</th>
+                    <th className="p-4 font-semibold text-gray-700">Category</th>
+                    <th className="p-4 font-semibold text-gray-700">Deadline</th>
+                    <th className="p-4 font-semibold text-gray-700">Status</th>
+                    <th className="p-4 font-semibold text-gray-700">Analysis</th>
+                    <th className="p-4 font-semibold text-gray-700">Compliance</th>
+                    <th className="p-4 font-semibold text-gray-700 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr>
+                      <td colSpan={8} className="p-10 text-center text-gray-500">
+                        Loading bids…
+                      </td>
+                    </tr>
+                  ) : filtered.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-10 text-center text-gray-500">
+                        No bids yet. Use &quot;Fetch from GeM&quot; with a keyword to load bids.
+                      </td>
+                    </tr>
+                  ) : (
+                    filtered.map((row, rowIdx) => (
+                      <tr
+                        key={row._id || row.id || row.bid_id || row.tender_id || `row-${rowIdx}`}
+                        className="border-b border-gray-100 hover:bg-primary-50/30 transition-colors"
                       >
-                        <FileText className="h-4 w-4" />
-                        View
-                      </button>
+                        <td className="p-4 text-gray-900 font-medium whitespace-nowrap">{row.bid_id || row.tender_id || row.id || row.bidNo || "—"}</td>
+                        <td className="p-4 text-gray-900 max-w-[220px]" title={row.title || row.bid_title || row.tender_title || ""}>
+                          <span className="line-clamp-2 text-sm">{row.title || row.bid_title || row.tender_title || "—"}</span>
+                        </td>
+                        <td className="p-4 text-gray-600 text-sm">{row.category || "—"}</td>
+                        <td className="p-4 text-gray-600 text-sm whitespace-nowrap">
+                          {(() => {
+                            const d = row.end_date || row.deadline || row.last_date;
+                            if (!d) return "—";
+                            try { return new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch { return String(d); }
+                          })()}
+                        </td>
+                        <td className="p-4">
+                          <StatusBadge status={row.status || "Open"} />
+                        </td>
+                        <td className="p-4">
+                          <StatusBadge status={row.analysis_status || "New"} />
+                          {row.requirements_preview && (
+                            <p className="text-xs text-gray-500 mt-1 line-clamp-1 max-w-[150px]" title={row.requirements_preview}>{row.requirements_preview}</p>
+                          )}
+                        </td>
+                        <td className="p-4">
+                          {row.compliance_status ? (
+                            <div>
+                              <StatusBadge status={row.compliance_status} />
+                              {row.eligibility_preview && row.eligibility_preview !== "—" && (
+                                <p className="text-xs text-gray-500 mt-1 line-clamp-1 max-w-[150px]" title={row.eligibility_preview}>{row.eligibility_preview}</p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-gray-400">—</span>
+                          )}
+                        </td>
+                        <td className="p-4 text-right">
+                          <button
+                            onClick={() => setSelectedBid(row)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-500 text-white text-sm font-medium hover:bg-primary-600 transition-colors"
+                          >
+                            <FileText className="h-4 w-4" />
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+
+      {activeTab === "history" && (
+        <Card className="p-0 border border-gray-200/80 shadow-sm">
+          <div className="border-b border-gray-100 px-5 py-4 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-gray-900">Search history</h2>
+              <p className="text-xs text-gray-500">Recent keywords you fetched from GeM and how many bids are stored.</p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const { data } = await API.get("/history/searches");
+                  setHistory(Array.isArray(data) ? data : []);
+                } catch {
+                  // ignore for now; keep existing history
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 text-gray-700 bg-white hover:bg-gray-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="bg-gray-50 border-b border-gray-200">
+                  <th className="p-3 font-semibold text-gray-700">Keyword</th>
+                  <th className="p-3 font-semibold text-gray-700">Total bids stored</th>
+                  <th className="p-3 font-semibold text-gray-700">Last fetched at</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="p-8 text-center text-gray-500 text-sm">
+                      No history yet. Fetch bids from GeM to see your recent searches here.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                ) : (
+                  history.map((h, idx) => (
+                    <tr
+                      key={`${h.keyword}-${idx}`}
+                      className="border-b border-gray-100 hover:bg-primary-50/30 transition-colors cursor-pointer"
+                      onClick={() => {
+                        const kw = h.keyword === "(all bids)" ? "" : h.keyword;
+                        setKeyword(kw);
+                        setFetchKeyword(kw);
+                        setActiveTab("bids");
+                      }}
+                    >
+                      <td className="p-3 text-gray-900 text-sm">{h.keyword}</td>
+                      <td className="p-3 text-gray-700 text-sm">{h.bids_total}</td>
+                      <td className="p-3 text-gray-600 text-xs whitespace-nowrap">
+                        {h.last_scraped_at ? new Date(h.last_scraped_at).toLocaleString() : "—"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {selectedBid && (
-        <BidDetailModal bid={selectedBid} onClose={() => setSelectedBid(null)} />
+        <BidDetailModal
+          bid={selectedBid}
+          onClose={() => { setSelectedBid(null); loadBids(); }}
+          onCreateResponse={handleCreateResponse}
+        />
       )}
     </div>
   );

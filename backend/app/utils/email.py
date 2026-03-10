@@ -2,6 +2,8 @@
 
 import logging
 from typing import Optional
+import ssl
+
 import aiosmtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -29,11 +31,25 @@ async def send_email(
     Returns:
         True if sent successfully, False otherwise
     """
-    if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
-        logger.warning(f"SMTP not configured. Would send email to {to_email}: {subject}")
-        logger.warning("Set SMTP_USER and SMTP_PASSWORD in .env to enable email sending")
+    # In non-production environments, skip real email sending to avoid SMTP/SES issues and timeouts.
+    if settings.ENVIRONMENT.lower() != "production":
+        logger.info(
+            "Email sending disabled in ENVIRONMENT=%s; skipping send to %s (%s)",
+            settings.ENVIRONMENT,
+            to_email,
+            subject,
+        )
         return False
-    
+
+    if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
+        logger.error(
+            "SMTP not configured: set SMTP_USER and SMTP_PASSWORD in backend/.env to send emails. "
+            "Would have sent to %s: %s",
+            to_email,
+            subject,
+        )
+        return False
+
     try:
         message = MIMEMultipart("alternative")
         message["Subject"] = subject
@@ -46,14 +62,26 @@ async def send_email(
         
         html_part = MIMEText(html_body, "html")
         message.attach(html_part)
-        
+        # Use a CA bundle to avoid CERTIFICATE_VERIFY_FAILED on macOS / local dev
+        try:
+            import certifi
+
+            tls_context = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            tls_context = ssl.create_default_context()
+
+        use_implicit_tls = settings.SMTP_TLS and settings.SMTP_PORT == 465
+        use_starttls = settings.SMTP_PORT == 587
+
         await aiosmtplib.send(
             message,
             hostname=settings.SMTP_HOST,
             port=settings.SMTP_PORT,
             username=settings.SMTP_USER,
             password=settings.SMTP_PASSWORD,
-            use_tls=settings.SMTP_TLS,
+            use_tls=use_implicit_tls,
+            start_tls=use_starttls,
+            tls_context=tls_context,
         )
         
         logger.info(f"Email sent successfully to {to_email}: {subject}")
@@ -109,7 +137,12 @@ async def send_welcome_email(user_email: str, user_name: Optional[str] = None) -
 
 
 async def send_password_reset_email(user_email: str, reset_token: str, user_name: Optional[str] = None) -> bool:
-    """Send password reset email with reset link (link points to frontend so user can enter new password)."""
+    """Send password reset email with reset link. When sender is @eximatic.tech, only sends to @eximatic.tech addresses."""
+    from_domain = (settings.SMTP_FROM or "").strip().lower().split("@")[-1]
+    to_domain = (user_email or "").strip().lower().split("@")[-1]
+    if from_domain == "eximatic.tech" and to_domain != "eximatic.tech":
+        logger.warning(f"Password reset only sent to @eximatic.tech; skipping {user_email}")
+        return False
     name = user_name or "User"
     base_url = settings.frontend_base_url
     reset_link = f"{base_url}/reset-password?token={reset_token}"
@@ -191,3 +224,27 @@ async def send_verification_email(user_email: str, verification_token: str, user
     """
     
     return await send_email(user_email, subject, html_body, text_body)
+
+
+async def send_notification_email(
+    to_email: str,
+    title: str,
+    body: str = "",
+    link: Optional[str] = None,
+) -> bool:
+    """Send a notification email (Phase 7). No-op if SMTP not configured."""
+    if not to_email or not to_email.strip():
+        return False
+    subject = title
+    html_body = f"""
+    <html>
+      <body>
+        <h2>{title}</h2>
+        <p>{body or "You have a new notification."}</p>
+        {f'<p><a href="{link}">View</a></p>' if link else ""}
+        <p>Best regards,<br>GeM Bid Aggregation Platform</p>
+      </body>
+    </html>
+    """
+    text_body = f"{title}\n\n{body or 'You have a new notification.'}\n" + (f"\nView: {link}" if link else "")
+    return await send_email(to_email.strip(), subject, html_body, text_body)

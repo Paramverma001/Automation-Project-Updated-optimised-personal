@@ -46,3 +46,6 @@ export const requestPasswordReset = (email) =>
  */
 export const resetPassword = (token, password) =>
   API.post("/auth/reset-password", { token, password });
+
+export const updateMe = (data) =>
+  API.patch("/users/me", data).then((r) => r.data);

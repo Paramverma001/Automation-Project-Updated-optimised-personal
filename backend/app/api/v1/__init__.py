@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, organizations, bids, analytics, documents, reports
+from app.api.v1 import auth, organizations, bids, analytics, documents, reports, responses, notifications, templates, profile, history
 from app.schemas.user import UserRead, UserCreate, UserUpdate
 
 api_router = APIRouter(prefix="/v1")
@@ -29,6 +29,8 @@ api_router.include_router(
     prefix="/auth",
     tags=["Authentication"]
 )
+api_router.include_router(profile.router)
+api_router.include_router(history.router)
 api_router.include_router(
     auth.fastapi_users.get_users_router(UserRead, UserUpdate),
     prefix="/users",
@@ -39,5 +41,8 @@ api_router.include_router(bids.router)
 api_router.include_router(analytics.router)
 api_router.include_router(documents.router)
 api_router.include_router(reports.router)
+api_router.include_router(responses.router)
+api_router.include_router(notifications.router)
+api_router.include_router(templates.router)
 
 __all__ = ["api_router"]

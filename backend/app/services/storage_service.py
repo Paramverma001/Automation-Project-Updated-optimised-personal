@@ -1,9 +1,8 @@
 """
-Storage service – PDF and document storage (local or S3 per doc).
+Storage for bid PDFs (local or S3). Validates type and size so we never store executables or overwrite system paths.
 """
 
 import logging
-import os
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -13,6 +12,8 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 LOCAL_STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "pdfs"
+MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024
+PDF_MAGIC = b"%PDF"
 
 
 def _ensure_local_dir() -> Path:
@@ -22,9 +23,12 @@ def _ensure_local_dir() -> Path:
 
 async def store_pdf(bid_id: str, content: bytes, filename: str = "") -> str:
     """
-    Store PDF content. Returns URL or path.
-    Uses local storage when STORAGE_TYPE=local; S3 when configured.
+    Store PDF content. Rejects non-PDF or oversized payloads. Returns URL or path.
     """
+    if len(content) > MAX_PDF_SIZE_BYTES:
+        raise ValueError(f"PDF exceeds max size ({MAX_PDF_SIZE_BYTES // (1024*1024)}MB)")
+    if not content.startswith(PDF_MAGIC):
+        raise ValueError("Content is not a PDF (missing %PDF header)")
     if settings.STORAGE_TYPE == "s3" and settings.AWS_ACCESS_KEY_ID and settings.AWS_S3_BUCKET:
         return await _store_s3(bid_id, content, filename)
     return _store_local(bid_id, content, filename)
@@ -63,11 +67,18 @@ async def _store_s3(bid_id: str, content: bytes, filename: str) -> str:
 
 
 def get_local_pdf_path(filename: str) -> Optional[Path]:
-    """Get path for locally stored PDF. Used by API to serve file."""
-    path = LOCAL_STORAGE_DIR / filename
-    if path.exists() and path.is_file():
-        return path
-    return None
+    """Return path only if it lies inside LOCAL_STORAGE_DIR to prevent path traversal."""
+    safe = "".join(c for c in filename if c.isalnum() or c in "._-")
+    if safe != filename:
+        return None
+    path = (LOCAL_STORAGE_DIR / safe).resolve()
+    if not path.is_file():
+        return None
+    try:
+        path.relative_to(LOCAL_STORAGE_DIR.resolve())
+    except ValueError:
+        return None
+    return path
 
 
 def get_s3_presigned_url(s3_url: str, expires_in: int = 3600) -> Optional[str]:

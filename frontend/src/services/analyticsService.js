@@ -33,3 +33,27 @@ export const getRecentActivity = async (limit = 10) => {
   const response = await API.get("/analytics/recent-activity", { params: { limit } });
   return response.data;
 };
+
+/** Phase 6: Win/loss summary */
+export const getWinLossSummary = async () => {
+  const response = await API.get("/analytics/win-loss");
+  return response.data;
+};
+
+/** Phase 6: Financial summary */
+export const getFinancialSummary = async () => {
+  const response = await API.get("/analytics/financial");
+  return response.data;
+};
+
+/** Phase 6: Market analysis (summary + recommendations) */
+export const getMarketAnalysis = async () => {
+  const response = await API.get("/analytics/market-analysis");
+  return response.data;
+};
+
+/** Top competitors / performance by category (from scraped bids + responses) */
+export const getTopCompetitors = async (limit = 10) => {
+  const response = await API.get("/analytics/top-competitors", { params: { limit } });
+  return response.data;
+};

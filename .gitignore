@@ -1,7 +1,9 @@
 # Python
 venv/
+.venv/
 backend/venv/
-backend/__pycache__/
+backend/.venv/
+**/__pycache__/
 **/*.pyc
 *.py[cod]
 *$py.class
@@ -22,6 +24,7 @@ frontend/.env
 *~
 
 # Node
+node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/dist/

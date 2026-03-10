@@ -134,3 +134,7 @@ class Collections:
     GENERATED_DOCUMENTS = "generated_documents"
     DOCUMENT_TEMPLATES = "document_templates"
     AGENT_LOGS = "agent_logs"
+    # Phase 4: bid response workflow + vendor quotes
+    RESPONSES = "responses"
+    # Phase 7: notifications & alerts
+    NOTIFICATIONS = "notifications"

@@ -62,11 +62,10 @@ class OrganizationService:
                 .limit(limit)
             )
             orgs = list(result.scalars().all())
-            return orgs if orgs else []  # Return empty list if None
+            return orgs if orgs else []
         except Exception as e:
-            # Log error and return empty list instead of crashing
             logger.error(f"Error in list_user_organizations for user {user_id}: {e}", exc_info=True)
-            return []  # Return empty list on error
+            return []
 
     async def update_organization(self, org_id: str, organization_data: OrganizationUpdate) -> Organization:
         org = await self.get_organization(org_id)

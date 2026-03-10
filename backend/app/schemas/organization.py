@@ -7,7 +7,7 @@ Pydantic schemas for organization data validation and serialization.
 from typing import Optional
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, ConfigDict, Field, EmailStr
 import uuid
 from app.models.organization import OrganizationType, MemberRole, MemberStatus
 
@@ -68,12 +68,11 @@ class OrganizationUpdate(BaseModel):
 class OrganizationRead(OrganizationBase):
     """Schema for reading organization data."""
     
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True
 
 
 class OrganizationMemberBase(BaseModel):
@@ -100,12 +99,11 @@ class OrganizationMemberUpdate(BaseModel):
 class OrganizationMemberRead(OrganizationMemberBase):
     """Schema for reading member data."""
     
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     organization_id: uuid.UUID
     user_id: uuid.UUID
     invited_by: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True

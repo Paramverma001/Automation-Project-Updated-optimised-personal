@@ -26,7 +26,6 @@ export const ResponseProvider = ({ children }) => {
     limit: 20,
   });
 
-  // Fetch all responses for current organization
   const fetchResponses = useCallback(async (params = {}) => {
     setLoading(true);
     setError(null);
@@ -46,7 +45,6 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Fetch responses for a specific bid
   const fetchResponsesForBid = useCallback(async (bidId) => {
     setLoading(true);
     setError(null);
@@ -65,15 +63,15 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Fetch single response details
   const fetchResponseDetails = useCallback(async (responseId) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.getResponseById(responseId);
-      setCurrentResponse(response.data);
-      return response.data;
+      const data = response?.data ?? response;
+      setCurrentResponse(data);
+      return data;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to fetch response details");
       setError(errorMsg);
@@ -86,15 +84,15 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Create new response
   const createResponse = useCallback(async (bidId, responseData) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.createResponse(bidId, responseData);
-      setCurrentResponse(response.data);
-      return response.data;
+      const data = response?.data ?? response;
+      setCurrentResponse(data);
+      return data;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to create response");
       setError(errorMsg);
@@ -107,15 +105,15 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Update response
   const updateResponse = useCallback(async (responseId, updateData) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.updateResponse(responseId, updateData);
-      setCurrentResponse(response.data);
-      return response.data;
+      const data = response?.data ?? response;
+      setCurrentResponse(data);
+      return data;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to update response");
       setError(errorMsg);
@@ -128,14 +126,12 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Delete response
   const deleteResponse = useCallback(async (responseId) => {
     setLoading(true);
     setError(null);
 
     try {
       await responseService.deleteResponse(responseId);
-      // Remove from list if present
       setResponses((prev) => prev.filter((r) => r.id !== responseId));
       if (currentResponse?.id === responseId) {
         setCurrentResponse(null);
@@ -152,15 +148,15 @@ export const ResponseProvider = ({ children }) => {
     }
   }, [currentResponse]);
 
-  // Check compliance
   const checkCompliance = useCallback(async (responseId) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.checkCompliance(responseId);
-      setComplianceReport(response.data);
-      return response.data;
+      const data = response?.data ?? response;
+      setComplianceReport(data);
+      return data;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to check compliance");
       setError(errorMsg);
@@ -173,12 +169,12 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Get compliance report
   const fetchComplianceReport = useCallback(async (responseId) => {
     try {
       const response = await responseService.getComplianceReport(responseId);
-      setComplianceReport(response.data);
-      return response.data;
+      const data = response?.data ?? response;
+      setComplianceReport(data);
+      return data;
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error("Fetch compliance report error:", err);
@@ -187,12 +183,12 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Get vendor quotes
   const fetchVendorQuotes = useCallback(async (responseId) => {
     try {
       const response = await responseService.getVendorQuotes(responseId);
-      setVendorQuotes(response.data || []);
-      return response.data;
+      const list = response?.data ?? response;
+      setVendorQuotes(Array.isArray(list) ? list : []);
+      return Array.isArray(list) ? list : [];
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error("Fetch vendor quotes error:", err);
@@ -201,16 +197,14 @@ export const ResponseProvider = ({ children }) => {
     }
   }, []);
 
-  // Add vendor quote
   const addVendorQuote = useCallback(async (responseId, quoteData) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.addVendorQuote(responseId, quoteData);
-      // Refresh quotes
       await fetchVendorQuotes(responseId);
-      return response.data;
+      return response?.data ?? response;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to add vendor quote");
       setError(errorMsg);
@@ -223,28 +217,40 @@ export const ResponseProvider = ({ children }) => {
     }
   }, [fetchVendorQuotes]);
 
-  // Get response documents
   const fetchResponseDocuments = useCallback(async (responseId) => {
     try {
-      const response = await responseService.getResponseDocuments(responseId);
-      setResponseDocuments(response.data || []);
-      return response.data;
+      const res = await responseService.getResponseDocuments(responseId);
+      const list = res?.data ?? res;
+      const docs = Array.isArray(list) ? list : (list?.data ?? []);
+      setResponseDocuments(docs);
+      return docs;
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error("Fetch response documents error:", err);
       }
+      setResponseDocuments([]);
       return [];
     }
   }, []);
 
-  // Generate documents
+  const setDocumentStatus = useCallback(async (responseId, docIndex, status) => {
+    try {
+      await responseService.setDocumentStatus(responseId, docIndex, status);
+      await fetchResponseDocuments(responseId);
+    } catch (err) {
+      if (import.meta.env.DEV) {
+        console.error("Set document status error:", err);
+      }
+      throw err;
+    }
+  }, [fetchResponseDocuments]);
+
   const generateTechnicalBid = useCallback(async (responseId) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await responseService.generateTechnicalBid(responseId);
-      // Refresh documents list
       await fetchResponseDocuments(responseId);
       return response.data;
     } catch (err) {
@@ -279,7 +285,26 @@ export const ResponseProvider = ({ children }) => {
     }
   }, [fetchResponseDocuments]);
 
-  // Clear current response
+  const generateComplianceExcel = useCallback(async (responseId) => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await responseService.generateComplianceExcel(responseId);
+      await fetchResponseDocuments(responseId);
+      return response;
+    } catch (err) {
+      const errorMsg = getApiErrorMessage(err, "Failed to generate compliance Excel");
+      setError(errorMsg);
+      if (import.meta.env.DEV) {
+        console.error("Generate compliance Excel error:", err);
+      }
+      throw err;
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchResponseDocuments]);
+
   const clearCurrentResponse = useCallback(() => {
     setCurrentResponse(null);
     setComplianceReport(null);
@@ -288,13 +313,11 @@ export const ResponseProvider = ({ children }) => {
     setError(null);
   }, []);
 
-  // Clear error
   const clearError = useCallback(() => {
     setError(null);
   }, []);
 
   const value = {
-    // State
     responses,
     currentResponse,
     complianceReport,
@@ -304,7 +327,6 @@ export const ResponseProvider = ({ children }) => {
     error,
     pagination,
 
-    // Actions
     fetchResponses,
     fetchResponsesForBid,
     fetchResponseDetails,
@@ -316,8 +338,10 @@ export const ResponseProvider = ({ children }) => {
     fetchVendorQuotes,
     addVendorQuote,
     fetchResponseDocuments,
+    setDocumentStatus,
     generateTechnicalBid,
     generateFinancialBid,
+    generateComplianceExcel,
     clearCurrentResponse,
     clearError,
   };

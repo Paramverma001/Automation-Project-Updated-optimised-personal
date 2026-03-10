@@ -6,7 +6,7 @@ Pydantic schemas for user data validation and serialization.
 
 from typing import Optional
 from datetime import datetime
-from pydantic import EmailStr, Field, BaseModel
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from fastapi_users import schemas
 import uuid
 
@@ -14,6 +14,8 @@ import uuid
 class UserRead(schemas.BaseUser[uuid.UUID]):
     """Schema for reading user data."""
     
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     email: EmailStr
     is_active: bool = True
@@ -21,9 +23,6 @@ class UserRead(schemas.BaseUser[uuid.UUID]):
     is_verified: bool = False
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True
 
 
 class UserCreate(schemas.BaseUserCreate):
@@ -49,6 +48,8 @@ class UserUpdate(schemas.BaseUserUpdate):
 class UserProfileRead(BaseModel):
     """Schema for reading user profile."""
     
+    model_config = ConfigDict(from_attributes=True)
+
     user_id: uuid.UUID
     default_organization_id: Optional[uuid.UUID] = None
     first_name: Optional[str] = None
@@ -60,9 +61,6 @@ class UserProfileRead(BaseModel):
     preferences: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True
 
 
 class UserProfileUpdate(BaseModel):

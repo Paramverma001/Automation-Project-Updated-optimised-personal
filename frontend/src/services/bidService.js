@@ -33,6 +33,16 @@ export const getBidById = async (bidId) => {
 };
 
 /**
+ * Mark bid's analysis as reviewed (clears Pending for review). Persists on server.
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} Updated bid
+ */
+export const markBidAnalysisReviewed = async (bidId) => {
+  const response = await API.patch(`/bids/${bidId}`, { analysis_reviewed: true });
+  return response.data;
+};
+
+/**
  * Advanced bid search
  * @param {Object} searchParams - Advanced search parameters
  * @returns {Promise} Search results
@@ -83,12 +93,75 @@ export const getBidCompliance = async (bidId) => {
 };
 
 /**
+ * Get market price comparison for this bid (GeM, Amazon, Flipkart, IndiaMart, Other).
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} { sources: [{ source, avg_price, bid_count, note }], currency }
+ */
+export const getBidPriceComparison = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/price-comparison`);
+  return response.data;
+};
+
+/**
+ * Get similar bids via Qdrant vector similarity search.
+ * Falls back to recent bids if similarity search is unavailable.
+ */
+export const getSimilarBids = async (bidId, limit = 5) => {
+  try {
+    const response = await API.get(`/bids/${bidId}/similar`, { params: { limit } });
+    const data = Array.isArray(response.data) ? response.data : [];
+    if (data.length > 0) return { data };
+  } catch (_) {
+    /* similarity search unavailable -- fall back */
+  }
+  const fallback = await getBids({ limit: limit });
+  return { data: Array.isArray(fallback) ? fallback.slice(0, limit) : [] };
+};
+
+/**
+ * Get stored Go/No-Go decision for a bid (if any).
+ */
+export const getBidDecision = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/decision`);
+  return response.data;
+};
+
+/**
+ * Run Go/No-Go decision agent for a bid and store result.
+ */
+export const runBidDecision = async (bidId) => {
+  const response = await API.post(`/bids/${bidId}/decision`);
+  return response.data;
+};
+
+/**
+ * Get top recommended bids to pursue (Go/No-Go ranking).
+ */
+export const getTopRecommendedBids = async (params = {}) => {
+  const { limit = 3, days = 7 } = params;
+  const response = await API.get("/bids/recommendations/top", {
+    params: { limit, days },
+  });
+  return response.data;
+};
+
+/**
  * Export bid as DOCX
  * @param {string} bidId - Bid ID (MongoDB _id)
  * @returns {Promise} Blob for download
  */
 export const exportBidDocx = async (bidId) => {
   const response = await API.get(`/bids/${bidId}/export-docx`, { responseType: "blob" });
+  return response;
+};
+
+/**
+ * Export bid as PDF (bid details, requirements, compliance)
+ * @param {string} bidId - Bid ID (MongoDB _id)
+ * @returns {Promise} Blob for download
+ */
+export const exportBidPdf = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/export-pdf`, { responseType: "blob" });
   return response;
 };
 
@@ -103,7 +176,17 @@ export const exportBidExcel = async (bidId) => {
 };
 
 /**
- * Get PDF URL for bid (external link - use when pdf is from GeM directly)
+ * Download vendor pack (ZIP with Word + Excel). One-click, all details – reduces manual work.
+ * @param {string} bidId - Bid ID (MongoDB _id)
+ * @returns {Promise} Blob for download (ZIP)
+ */
+export const exportVendorPack = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/vendor-pack`, { responseType: "blob" });
+  return response;
+};
+
+/**
+ * Get PDF URL for bid (external link - use when pdf is from GeM directly).
  * GeM document URL: showbidDocument/{id} (bid-details is HTML page; showbidDocument opens document)
  * @param {Object} bid - Bid object
  * @returns {string|null} External URL for PDF

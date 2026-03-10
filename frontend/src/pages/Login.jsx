@@ -3,7 +3,7 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../store/AuthContext";
 import * as organisationService from "../services/organisationService";
 import { getApiErrorMessage } from "../utils/errorHandler";
-import { User, Building2, ArrowLeft } from "lucide-react";
+import { User, Building2, ArrowLeft, Eye, EyeOff } from "lucide-react";
 
 const LOGIN_AS_USER = "user";
 const LOGIN_AS_ORGANIZATION = "organization";
@@ -21,8 +21,8 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
-  // Organization registration form state
   const [registering, setRegistering] = useState(false);
   const [orgFormData, setOrgFormData] = useState({
     name: "",
@@ -68,21 +68,18 @@ export default function Login() {
     setRegistering(true);
 
     try {
-      // Check if user is logged in
       if (!user) {
         setError("Please login first to register an organization");
         setShowOrgRegistration(false);
         return;
       }
 
-      // Prepare data
       const payload = {
         name: orgFormData.name,
         organization_type: orgFormData.organization_type,
         country: orgFormData.country || "India",
       };
 
-      // Add optional fields if provided
       if (orgFormData.email) payload.email = orgFormData.email;
       if (orgFormData.address) payload.address = orgFormData.address;
       if (orgFormData.city) payload.city = orgFormData.city;
@@ -436,7 +433,6 @@ export default function Login() {
     );
   }
 
-  // Regular login form
   return (
     <div className="h-screen flex items-center justify-center bg-gray-50">
       <div className="bg-white shadow-lg rounded-lg p-8 w-[400px]">
@@ -463,14 +459,25 @@ export default function Login() {
             onChange={(e) => setEmail(e.target.value)}
           />
 
-          <input
-            type="password"
-            autoComplete="current-password"
-            placeholder="Password"
-            className="w-full border border-gray-300 rounded p-2 mb-4"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
+          <div className="relative mb-4">
+            <input
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="Password"
+              className="w-full border border-gray-300 rounded p-2 pr-10"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute inset-y-0 right-0 px-3 flex items-center text-gray-500 hover:text-gray-700"
+              tabIndex={-1}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+            >
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+          </div>
 
           {error && (
             <p className="text-sm text-red-600 mb-4" role="alert">

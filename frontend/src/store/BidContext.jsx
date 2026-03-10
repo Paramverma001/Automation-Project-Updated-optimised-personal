@@ -25,15 +25,15 @@ export const BidProvider = ({ children }) => {
     limit: 20,
   });
 
-  // Fetch bids with filters and pagination
   const fetchBids = useCallback(async (params = {}) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await bidService.getBids(params);
-      setBids(response.data || []);
-      setPagination(response.meta || { total: 0, skip: 0, limit: 20 });
+      const list = Array.isArray(response) ? response : (response?.data || []);
+      setBids(list);
+      setPagination(response?.meta || { total: list.length, skip: 0, limit: 20 });
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to fetch bids");
       setError(errorMsg);
@@ -45,7 +45,6 @@ export const BidProvider = ({ children }) => {
     }
   }, []);
 
-  // Fetch single bid details
   const fetchBidDetails = useCallback(async (bidId) => {
     setLoading(true);
     setError(null);
@@ -54,8 +53,9 @@ export const BidProvider = ({ children }) => {
 
     try {
       const response = await bidService.getBidById(bidId);
-      setCurrentBid(response.data);
-      return response.data;
+      const bid = response?.data ?? response;
+      setCurrentBid(bid);
+      return bid;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to fetch bid details");
       setError(errorMsg);
@@ -68,15 +68,12 @@ export const BidProvider = ({ children }) => {
     }
   }, []);
 
-  // Trigger AI analysis
   const analyzeBid = useCallback(async (bidId) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await bidService.analyzeBid(bidId);
-      
-      // Refresh bid details to get updated analyzed_at
       await fetchBidDetails(bidId);
       
       return response;
@@ -92,15 +89,15 @@ export const BidProvider = ({ children }) => {
     }
   }, [fetchBidDetails]);
 
-  // Get analysis results
   const fetchBidAnalysis = useCallback(async (bidId) => {
     setLoading(true);
     setError(null);
 
     try {
       const response = await bidService.getBidAnalysis(bidId);
-      setBidAnalysis(response.data);
-      return response.data;
+      const analysis = response?.data ?? response;
+      setBidAnalysis(analysis);
+      return analysis;
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, "Failed to fetch analysis");
       setError(errorMsg);
@@ -113,12 +110,13 @@ export const BidProvider = ({ children }) => {
     }
   }, []);
 
-  // Get similar bids
+  // Get similar bids (uses list with limit; no dedicated API)
   const fetchSimilarBids = useCallback(async (bidId, limit = 5) => {
     try {
       const response = await bidService.getSimilarBids(bidId, limit);
-      setSimilarBids(response.data || []);
-      return response.data;
+      const list = response?.data || [];
+      setSimilarBids(list);
+      return list;
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error("Fetch similar bids error:", err);
@@ -128,7 +126,6 @@ export const BidProvider = ({ children }) => {
     }
   }, []);
 
-  // Search bids
   const searchBids = useCallback(async (searchParams) => {
     setLoading(true);
     setError(null);
@@ -148,7 +145,6 @@ export const BidProvider = ({ children }) => {
     }
   }, []);
 
-  // Clear current bid
   const clearCurrentBid = useCallback(() => {
     setCurrentBid(null);
     setBidAnalysis(null);
@@ -156,13 +152,11 @@ export const BidProvider = ({ children }) => {
     setError(null);
   }, []);
 
-  // Clear error
   const clearError = useCallback(() => {
     setError(null);
   }, []);
 
   const value = {
-    // State
     bids,
     currentBid,
     bidAnalysis,
@@ -171,7 +165,6 @@ export const BidProvider = ({ children }) => {
     error,
     pagination,
 
-    // Actions
     fetchBids,
     fetchBidDetails,
     analyzeBid,

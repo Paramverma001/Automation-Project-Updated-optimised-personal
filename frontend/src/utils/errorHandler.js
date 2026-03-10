@@ -3,11 +3,8 @@
  * Handles FastAPI error formats and common network errors
  */
 export function getApiErrorMessage(err, fallback = "An error occurred") {
-  // FastAPI validation errors (422)
   if (err.response?.data?.detail) {
     const detail = err.response.data.detail;
-    
-    // Array of validation errors
     if (Array.isArray(detail)) {
       return detail
         .map((error) => {
@@ -17,29 +14,23 @@ export function getApiErrorMessage(err, fallback = "An error occurred") {
         })
         .join(", ");
     }
-    
-    // String error message
     if (typeof detail === "string") {
       return detail;
     }
-    
-    // Object with message
     if (detail.message) {
       return detail.message;
     }
+    return JSON.stringify(detail);
   }
 
-  // Network errors
   if (err.message === "Network Error" || err.code === "ECONNREFUSED") {
     return "Cannot reach the server. Make sure the FastAPI backend is running (e.g. http://localhost:8000).";
   }
 
-  // Timeout errors
   if (err.code === "ECONNABORTED") {
     return "Request timeout. Please try again.";
   }
 
-  // HTTP status code errors
   if (err.response?.status) {
     switch (err.response.status) {
       case 400:
@@ -59,13 +50,12 @@ export function getApiErrorMessage(err, fallback = "An error occurred") {
       case 500:
         return "Server error. Please try again later.";
       case 503:
-        return "Service unavailable. Please try again later.";
+        return err.response.data?.detail || "Service unavailable. Please try again later.";
       default:
         return err.response.data?.message || `Error ${err.response.status}: ${err.response.statusText}`;
     }
   }
 
-  // Generic error message
   return err.message || fallback;
 }
 

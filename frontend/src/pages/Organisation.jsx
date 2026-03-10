@@ -49,7 +49,6 @@ export default function Organisation() {
         country: formData.country || "India",
       };
 
-      // Add optional fields if provided
       if (formData.email) payload.email = formData.email;
       if (formData.address) payload.address = formData.address;
       if (formData.city) payload.city = formData.city;
@@ -94,7 +93,6 @@ export default function Organisation() {
         annual_turnover: "",
         year_of_establishment: "",
       });
-      // Refresh organizations list
       await fetchOrganisations();
     } catch (err) {
       setCreateError(getApiErrorMessage(err, "Failed to create organization"));

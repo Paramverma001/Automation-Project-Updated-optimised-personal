@@ -1,6 +1,7 @@
 """Reports API – generate and download bid reports."""
 
-from datetime import datetime, timedelta
+import re
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 
 @router.get("/summary")
 async def download_summary_report(
-    format: str = Query("excel", regex="^(excel|xlsx)$"),
+    format: str = Query("excel", pattern="^(excel|xlsx)$"),
     keyword: Optional[str] = None,
     limit: int = Query(100, ge=1, le=500),
     current_user: User = Depends(current_active_user),
@@ -30,10 +31,11 @@ async def download_summary_report(
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     q = {}
     if keyword and keyword.strip():
+        safe_kw = re.escape(keyword.strip())
         q["$or"] = [
-            {"keyword_searched": {"$regex": keyword.strip(), "$options": "i"}},
-            {"title": {"$regex": keyword.strip(), "$options": "i"}},
-            {"bid_title": {"$regex": keyword.strip(), "$options": "i"}},
+            {"keyword_searched": {"$regex": safe_kw, "$options": "i"}},
+            {"title": {"$regex": safe_kw, "$options": "i"}},
+            {"bid_title": {"$regex": safe_kw, "$options": "i"}},
         ]
     cursor = coll.find(q).sort("scraped_at", -1).limit(limit)
     bids = []
@@ -51,7 +53,7 @@ async def download_summary_report(
     if not content:
         raise HTTPException(status_code=500, detail="Report generation failed")
 
-    ts = datetime.utcnow().strftime("%Y%m%d_%H%M")
+    ts = datetime.now().strftime("%Y%m%d_%H%M")
     filename = f"bid_summary_report_{ts}.xlsx"
     return Response(
         content=content,

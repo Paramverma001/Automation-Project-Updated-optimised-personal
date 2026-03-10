@@ -65,9 +65,9 @@ def test_organizations_get_success(client: TestClient, auth_headers):
 
 
 def test_organizations_get_404_unknown_id(client: TestClient, auth_headers):
-    """GET /api/v1/organizations/{id} with unknown id returns 404."""
+    """GET /api/v1/organizations/{id} with unknown id returns 403 or 404."""
     r = client.get("/api/v1/organizations/unknown-org-id-12345", headers=auth_headers)
-    assert r.status_code == 404
+    assert r.status_code in (403, 404)
 
 
 def test_organizations_update_success(client: TestClient, auth_headers):

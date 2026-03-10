@@ -1,3 +1,4 @@
+import { Component } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./store/AuthContext";
 import { BidProvider } from "./store/BidContext";
@@ -16,12 +17,41 @@ import Profile from "./pages/Profile";
 import Keywords from "./pages/Keywords";
 import Reports from "./pages/Reports";
 import Analytics from "./pages/Analytics";
+import Responses from "./pages/Responses";
 import Settings from "./pages/Settings";
 import Help from "./pages/Help";
 import Organisation from "./pages/Organisation";
 
+class ErrorBoundary extends Component {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error, info) {
+    console.error("Unhandled React error:", error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex flex-col items-center justify-center min-h-screen bg-gray-50 p-8 text-center">
+          <h1 className="text-2xl font-bold text-red-600 mb-4">Something went wrong</h1>
+          <p className="text-gray-600 mb-6">An unexpected error occurred. Please refresh the page.</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-6 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
+          >
+            Refresh Page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
+    <ErrorBoundary>
     <AuthProvider>
       <BidProvider>
         <ResponseProvider>
@@ -45,6 +75,7 @@ export default function App() {
                 <Route path="/keywords" element={<Keywords />} />
                 <Route path="/reports" element={<Reports />} />
                 <Route path="/analytics" element={<Analytics />} />
+                <Route path="/responses" element={<Responses />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="/help" element={<Help />} />
                 <Route path="/organization" element={<Organisation />} />
@@ -57,5 +88,6 @@ export default function App() {
         </ResponseProvider>
       </BidProvider>
     </AuthProvider>
+    </ErrorBoundary>
   );
 }

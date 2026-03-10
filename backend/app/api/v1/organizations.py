@@ -66,29 +66,23 @@ async def list_organizations(
             limit=limit
         )
         
-        # Convert to schema - handle empty list gracefully
         org_list = []
         for org in organizations:
             try:
                 org_list.append(OrganizationRead.model_validate(org))
             except Exception as e:
-                # Log validation error but continue
-                logger.error(f"Error validating organization {org.id}: {e}")
-                import traceback
-                logger.error(traceback.format_exc())
+                logger.error(f"Error validating organization {org.id}: {e}", exc_info=True)
                 continue
         
-        # Return success even if empty list (user just has no organizations yet)
         return SuccessResponse(
             data=org_list,
             message=f"Found {len(org_list)} organizations" if org_list else "No organizations found. Create one to get started."
         )
     except Exception as e:
-        # Log the actual error for debugging
         logger.error(f"Error in list_organizations: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to load organizations: {str(e)}"
+            detail="Failed to load organizations. Please try again."
         )
 
 

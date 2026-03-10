@@ -92,43 +92,62 @@ export const getComplianceReport = async (responseId) => {
   return response.data;
 };
 
+function triggerBlobDownload(blob, filename) {
+  const url = window.URL.createObjectURL(new Blob([blob]));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.URL.revokeObjectURL(url);
+}
+
 /**
- * Generate technical bid document
- * @param {string} responseId - Response ID
- * @returns {Promise} Document generation job details
+ * Generate technical bid document (downloads DOCX)
  */
 export const generateTechnicalBid = async (responseId) => {
-  const response = await API.post(`/responses/${responseId}/generate-technical-bid`);
-  return response.data;
+  const response = await API.post(`/responses/${responseId}/generate-technical-bid`, {}, { responseType: "blob" });
+  triggerBlobDownload(response.data, `technical_bid_${responseId.slice(0, 8)}.docx`);
+  return { ok: true };
 };
 
 /**
- * Generate financial bid document
- * @param {string} responseId - Response ID
- * @returns {Promise} Document generation job details
+ * Generate financial bid document (downloads DOCX)
  */
 export const generateFinancialBid = async (responseId) => {
-  const response = await API.post(`/responses/${responseId}/generate-financial-bid`);
-  return response.data;
+  const response = await API.post(`/responses/${responseId}/generate-financial-bid`, {}, { responseType: "blob" });
+  triggerBlobDownload(response.data, `financial_bid_${responseId.slice(0, 8)}.docx`);
+  return { ok: true };
 };
 
 /**
- * Generate compliance Excel sheet
- * @param {string} responseId - Response ID
- * @returns {Promise} Document generation job details
+ * Generate compliance Excel sheet (downloads XLSX)
  */
 export const generateComplianceExcel = async (responseId) => {
-  const response = await API.post(`/responses/${responseId}/generate-compliance-excel`);
-  return response.data;
+  const response = await API.post(`/responses/${responseId}/generate-compliance-excel`, {}, { responseType: "blob" });
+  triggerBlobDownload(response.data, `compliance_${responseId.slice(0, 8)}.xlsx`);
+  return { ok: true };
 };
 
 /**
  * Get all documents for a response
  * @param {string} responseId - Response ID
- * @returns {Promise} List of documents
+ * @returns {Promise} List of documents (with doc_status)
  */
 export const getResponseDocuments = async (responseId) => {
   const response = await API.get(`/responses/${responseId}/documents`);
+  return response.data;
+};
+
+/**
+ * Set document status (draft | approved) for workflow
+ * @param {string} responseId - Response ID
+ * @param {number} docIndex - Document index in list
+ * @param {string} status - "draft" or "approved"
+ */
+export const setDocumentStatus = async (responseId, docIndex, status) => {
+  const response = await API.patch(`/responses/${responseId}/documents/${docIndex}/status`, { status });
   return response.data;
 };
 

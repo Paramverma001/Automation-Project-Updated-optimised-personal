@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     FRONTEND_PUBLIC_URL: str = ""  # For email links (reset password, verify). e.g. http://localhost:5173 or https://app.example.com
     OPENAI_API_KEY: str = ""  # For CrewAI agents (Phase 3)
     OPENAI_ORG_ID: str = ""   # Optional: your OpenAI org ID (for billing); from platform.openai.com/org
+    QDRANT_HOST: str = "localhost"
+    QDRANT_PORT: int = 6333
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -4,7 +4,7 @@ import uuid
 import logging
 from typing import Optional
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, HTTPException
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
 from fastapi_users.authentication import (
     AuthenticationBackend,
@@ -32,22 +32,40 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} ({user.email}) has registered.")
-        # Send welcome email
         try:
-            await send_welcome_email(user.email, user.email.split("@")[0])
+            sent = await send_welcome_email(user.email, user.email.split("@")[0])
+            if not sent:
+                logger.warning(
+                    "Welcome email was NOT sent to %s. Check: (1) SMTP_USER and SMTP_PASSWORD in .env, "
+                    "(2) AWS SES allows the recipient (e.g. verify address in SES or use @eximatic.tech)",
+                    user.email,
+                )
+            else:
+                logger.info("Welcome email sent successfully to %s", user.email)
         except Exception as e:
             logger.error(f"Failed to send welcome email to {user.email}: {e}", exc_info=True)
 
     async def on_after_forgot_password(self, user: User, token: str, request: Optional[Request] = None):
-        logger.info(f"User {user.id} requested password reset. Token: {token[:10]}...")
-        # Send password reset email
+        logger.info(f"User {user.id} requested password reset.")
         try:
-            await send_password_reset_email(user.email, token, user.email.split("@")[0])
+            sent = await send_password_reset_email(user.email, token, user.email.split("@")[0])
+            if not sent:
+                logger.error(f"Password reset email was not sent to {user.email} (SMTP failed or recipient not allowed)")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Password reset email could not be sent. Use an @eximatic.tech email address to receive the link, and ensure SMTP is configured.",
+                )
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Failed to send password reset email to {user.email}: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail="Password reset email could not be sent. Please try again or use an @eximatic.tech email.",
+            )
 
     async def on_after_request_verify(self, user: User, token: str, request: Optional[Request] = None):
-        logger.info(f"Verification requested for user {user.id}. Token: {token[:10]}...")
+        logger.info(f"Verification requested for user {user.id}.")
         # Send verification email
         try:
             await send_verification_email(user.email, token, user.email.split("@")[0])

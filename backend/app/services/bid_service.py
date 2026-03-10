@@ -2,14 +2,16 @@
 
 import asyncio
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId  # type: ignore
 from app.database import MongoDB, Collections
 from app.agents.gem_crew import run_scraper_agent, run_analyzer_agent, run_compliance_agent
+from app.agents.bid_decision_agent import run_bid_decision_agent
 from app.config import settings
-from app.services.pdf_service import download_pdf
+from app.services.pdf_service import download_pdf, download_and_enrich_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -44,17 +46,31 @@ async def store_raw_bids(bids: List[Dict[str, Any]], keyword: str = "", download
         if not bid_id:
             continue
         doc["keyword_searched"] = keyword
-        doc["scraped_at"] = datetime.utcnow()
+        doc["scraped_at"] = datetime.now(timezone.utc)
         doc["source"] = "gem_bidplus"
         if download_pdfs:
             pdf_url = _get_pdf_url(doc)
             if pdf_url and "gem.gov" in pdf_url.lower():
                 try:
-                    stored = await download_pdf(pdf_url, bid_id[:50])
-                    if stored:
-                        doc["pdf_stored_path"] = stored
+                    enriched = await download_and_enrich_pdf(pdf_url, bid_id[:50])
+                    if enriched.get("stored_path"):
+                        doc["pdf_stored_path"] = enriched["stored_path"]
+                    if enriched.get("pdf_text"):
+                        doc["pdf_extracted_text"] = enriched["pdf_text"][:200000]
+                    if enriched.get("linked_document_text"):
+                        doc["linked_document_text"] = enriched["linked_document_text"][:200000]
+                    if enriched.get("linked_document_urls"):
+                        doc["linked_document_urls"] = enriched["linked_document_urls"]
+                    if enriched.get("linked_documents"):
+                        doc["linked_documents"] = enriched["linked_documents"]
                 except Exception as e:
-                    logger.debug(f"PDF download skipped for {bid_id}: {e}")
+                    logger.debug(f"PDF download/enrich skipped for {bid_id}: {e}")
+                    try:
+                        stored = await download_pdf(pdf_url, bid_id[:50])
+                        if stored:
+                            doc["pdf_stored_path"] = stored
+                    except Exception as e2:
+                        logger.debug(f"PDF download fallback failed for {bid_id}: {e2}")
 
         if skip_existing:
             existing = await coll.find_one({"$or": [{"id": bid_id}, {"bid_id": bid_id}, {"tender_id": bid_id}]})
@@ -81,26 +97,22 @@ async def fetch_and_store_bids(keyword: str = "", max_pages: int = 3) -> Dict[st
     Returns summary.
     """
     bids = await asyncio.to_thread(run_scraper_agent, keyword, max_pages)
-    inserted_ids = await store_raw_bids(bids, keyword=keyword)
+    inserted_ids = await store_raw_bids(bids, keyword=keyword, download_pdfs=True)
     stored = len(inserted_ids)
 
-    analyzed = 0
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    if settings.OPENAI_API_KEY and bids:
-        for i, bid in enumerate(bids[:5]):
-            if i >= len(inserted_ids):
-                break
-            try:
-                analysis = await asyncio.to_thread(run_analyzer_agent, bid, settings.OPENAI_API_KEY, settings.OPENAI_ORG_ID)
-                compliance = await asyncio.to_thread(run_compliance_agent, bid, analysis, settings.OPENAI_API_KEY, settings.OPENAI_ORG_ID)
-                await coll.update_one(
-                    {"_id": inserted_ids[i]},
-                    {"$set": {"ai_analysis": analysis, "compliance": compliance, "analyzed_at": datetime.utcnow()}},
-                )
-                analyzed += 1
-            except Exception as e:
-                logger.warning(f"Analyzer failed for bid: {e}")
+    # Best-effort: index new bids in Qdrant for similarity search (sync call,
+    # so we run it off the event loop to avoid blocking)
+    try:
+        from app.services.vector_service import upsert_bid_embedding
+        coll = MongoDB.get_collection(Collections.RAW_BIDS)
+        for oid in inserted_ids:
+            doc = await coll.find_one({"_id": oid})
+            if doc:
+                await asyncio.to_thread(upsert_bid_embedding, str(oid), doc)
+    except Exception as e:
+        logger.debug("Vector indexing skipped: %s", e)
 
+    analyzed = 0
     return {
         "keyword": keyword,
         "fetched": len(bids),
@@ -110,16 +122,73 @@ async def fetch_and_store_bids(keyword: str = "", max_pages: int = 3) -> Dict[st
 
 
 def _normalize_bid(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """Map GeM fields to frontend-expected names."""
+    """Map GeM fields to frontend-expected names. Include vendor-relevant and eligibility preview."""
     d = dict(doc)
     d["_id"] = str(d.get("_id", ""))
     d["bid_id"] = d.get("bid_id") or d.get("id") or d.get("tender_id") or d.get("bidId")
     d["title"] = d.get("title") or d.get("bid_title") or d.get("tender_title") or d.get("tenderTitle", "")
     d["value"] = d.get("value") or d.get("bid_value") or d.get("estimated_value") or d.get("bidValue")
     d["end_date"] = d.get("end_date") or d.get("deadline") or d.get("last_date") or d.get("bidEndDate")
+    d["start_date"] = d.get("start_date") or d.get("bid_start_date") or d.get("startDate")
     d["source_url"] = d.get("source_url") or d.get("url") or d.get("link") or d.get("bidUrl")
     d["status"] = d.get("status") or "Open"
+    d["buyer_dept"] = d.get("buyer_dept") or d.get("buyer_department")
+    d["buyer_ministry"] = d.get("buyer_ministry") or d.get("buyer_ministry_name")
+    d["category"] = d.get("category") or d.get("bid_category") or d.get("product_category")
+    d["quantity"] = d.get("quantity") or d.get("total_quantity") or d.get("bid_quantity")
+    compliance = doc.get("compliance") or {}
+    analysis = doc.get("ai_analysis") or {}
+    d["compliance_status"] = compliance.get("status") or None
+    has_analysis = bool(analysis)
+    has_reviewed = bool(doc.get("analysis_reviewed_at"))
+    if has_reviewed:
+        d["analysis_status"] = "Reviewed"
+    elif has_analysis:
+        d["analysis_status"] = "Analyzed"
+    elif doc.get("pdf_extracted_text"):
+        d["analysis_status"] = "PDF Extracted"
+    else:
+        d["analysis_status"] = "New"
+    elig_notes = compliance.get("eligibility_notes") or []
+    if elig_notes:
+        first = elig_notes[0] if isinstance(elig_notes[0], str) else str(elig_notes[0])
+        d["eligibility_preview"] = (first[:120] + "…") if len(first) > 120 else first
+    else:
+        d["eligibility_preview"] = "—" if (compliance or analysis) else None
+    reqs = analysis.get("key_requirements") or []
+    first_req = str(reqs[0]) if reqs and reqs[0] else None
+    d["requirements_preview"] = (first_req[:80] + "…") if (first_req and len(first_req) > 80) else first_req
+    if doc.get("pdf_extracted_text") is not None:
+        d["pdf_extracted_text"] = doc["pdf_extracted_text"]
+    if doc.get("linked_document_urls") is not None:
+        d["linked_document_urls"] = doc["linked_document_urls"]
+    if doc.get("linked_document_text") is not None:
+        d["linked_document_text"] = doc["linked_document_text"]
+    if doc.get("linked_documents") is not None:
+        d["linked_documents"] = doc["linked_documents"]
+    if doc.get("analysis_reviewed_at") is not None:
+        v = doc["analysis_reviewed_at"]
+        d["analysis_reviewed_at"] = v.isoformat() if hasattr(v, "isoformat") else v
     return d
+
+
+async def set_analysis_reviewed(bid_id: str) -> bool:
+    """Mark bid's analysis as reviewed — updates compliance.status and sets timestamp."""
+    try:
+        oid = ObjectId(bid_id)
+    except Exception:
+        return False
+    coll = MongoDB.get_collection(Collections.RAW_BIDS)
+    now = datetime.now(timezone.utc)
+    result = await coll.update_one(
+        {"_id": oid},
+        {"$set": {
+            "analysis_reviewed_at": now,
+            "compliance.status": "REVIEWED",
+            "status": "Reviewed",
+        }},
+    )
+    return result.modified_count > 0
 
 
 async def list_bids(keyword: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
@@ -127,13 +196,12 @@ async def list_bids(keyword: Optional[str] = None, limit: int = 50) -> List[Dict
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     q = {}
     if keyword and keyword.strip():
-        kw = keyword.strip()
-        # Match keyword_searched or title contains keyword
+        safe_kw = re.escape(keyword.strip())
         q["$or"] = [
-            {"keyword_searched": {"$regex": kw, "$options": "i"}},
-            {"title": {"$regex": kw, "$options": "i"}},
-            {"bid_title": {"$regex": kw, "$options": "i"}},
-            {"tender_title": {"$regex": kw, "$options": "i"}},
+            {"keyword_searched": {"$regex": safe_kw, "$options": "i"}},
+            {"title": {"$regex": safe_kw, "$options": "i"}},
+            {"bid_title": {"$regex": safe_kw, "$options": "i"}},
+            {"tender_title": {"$regex": safe_kw, "$options": "i"}},
         ]
     cursor = coll.find(q).sort("scraped_at", -1).limit(limit)
     results = []
@@ -159,7 +227,7 @@ async def update_crawl_config(keywords: List[str], max_pages: int = 3) -> None:
     coll = MongoDB.get_collection("crawl_config")
     await coll.update_one(
         {"_id": CRAWL_CONFIG_ID},
-        {"$set": {"keywords": keywords, "max_pages": max_pages, "updated_at": datetime.utcnow()}},
+        {"$set": {"keywords": keywords, "max_pages": max_pages, "updated_at": datetime.now(timezone.utc)}},
         upsert=True,
     )
 
@@ -203,7 +271,12 @@ async def run_analyze_for_bid(bid_id: str) -> Dict[str, Any]:
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     await coll.update_one(
         {"_id": doc["_id"]},
-        {"$set": {"ai_analysis": analysis, "compliance": compliance, "analyzed_at": datetime.utcnow()}},
+        {"$set": {
+            "ai_analysis": analysis,
+            "compliance": compliance,
+            "analyzed_at": datetime.now(timezone.utc),
+            "status": "Analyzed",
+        }},
     )
     return {"analysis": analysis, "compliance": compliance}
 
@@ -215,3 +288,79 @@ async def _get_bid_doc(bid_id: str) -> Optional[Dict[str, Any]]:
         return None
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     return await coll.find_one({"_id": oid})
+
+
+async def run_decision_for_bid(bid_id: str) -> Dict[str, Any]:
+    """
+    Run bid decision agent for a bid and store result on the bid document.
+    Returns {"bid_id": ..., "decision": {...}} or {"error": "..."}.
+    """
+    doc = await _get_bid_doc(bid_id)
+    if not doc:
+        return {"error": "Bid not found"}
+
+    bid = {k: v for k, v in doc.items() if k != "_id"}
+    analysis = doc.get("ai_analysis") or {}
+    compliance = doc.get("compliance") or {}
+
+    # If analysis/compliance missing, try to populate them first
+    if not analysis or not compliance:
+        try:
+            res = await run_analyze_for_bid(bid_id)
+            analysis = res.get("analysis") or {}
+            compliance = res.get("compliance") or {}
+            doc = await _get_bid_doc(bid_id) or doc
+        except Exception as e:
+            logger.warning("Could not run analysis before decision: %s", e)
+
+    decision = await run_bid_decision_agent(
+        bid,
+        analysis,
+        compliance,
+        settings.OPENAI_API_KEY or None,
+        settings.OPENAI_ORG_ID or None,
+    )
+
+    coll = MongoDB.get_collection(Collections.RAW_BIDS)
+    await coll.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"decision": decision, "decision_at": datetime.now(timezone.utc)}},
+    )
+
+    return {"bid_id": bid_id, "decision": decision}
+
+
+async def get_decision_for_bid(bid_id: str) -> Optional[Dict[str, Any]]:
+    """Get stored decision for a bid, if any."""
+    doc = await _get_bid_doc(bid_id)
+    if not doc:
+        return None
+    decision = doc.get("decision")
+    if not decision:
+        return None
+    return {"bid_id": bid_id, "decision": decision}
+
+
+async def get_top_recommended_bids(limit: int = 3, days: int = 7) -> List[Dict[str, Any]]:
+    """
+    Get top-N recommended bids (GO/No-Go) based on decision.score, limited to recent bids.
+    """
+    coll = MongoDB.get_collection(Collections.RAW_BIDS)
+    q: Dict[str, Any] = {
+        "decision.score": {"$exists": True},
+    }
+    if days > 0:
+        q["scraped_at"] = {"$gte": datetime.now(timezone.utc) - timedelta(days=days)}
+
+    cursor = coll.find(q).sort([("decision.score", -1), ("scraped_at", -1)]).limit(limit)
+    results: List[Dict[str, Any]] = []
+    async for doc in cursor:
+        bid_summary = _normalize_bid(doc)
+        decision = doc.get("decision") or {}
+        results.append(
+            {
+                "bid": bid_summary,
+                "decision": decision,
+            }
+        )
+    return results
