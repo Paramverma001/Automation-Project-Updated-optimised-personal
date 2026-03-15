@@ -17,6 +17,8 @@ import StatCard from "../components/ui/StatCard";
 import Card from "../components/ui/Card";
 import AlertPanel from "../components/ui/AlertPanel";
 import StatusBadge from "../components/ui/StatusBadge";
+import HelpTip from "../components/ui/HelpTip";
+import { usePreferences } from "../store/PreferencesContext";
 import { getDashboard, getWinLossSummary } from "../services/analyticsService";
 import { getBids, getTopRecommendedBids } from "../services/bidService";
 
@@ -24,6 +26,7 @@ const PAGE_SIZE = 5;
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { formatDate } = usePreferences();
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -132,6 +135,41 @@ export default function Dashboard() {
 
   const CHART_COLORS = ["#2196F3", "#14b8a6", "#f59e0b", "#8b5cf6", "#ef4444", "#6b7280"];
 
+  const trends = dashboardData?.trends || {};
+  const _ensureChartData = (arr, fallbackVal) => {
+    if (Array.isArray(arr) && arr.length > 0) return arr;
+    const v = fallbackVal ?? 0;
+    return [0, 1, 2, 3, 4].map((i) => ({ name: String(i), value: v }));
+  };
+  const activeBidsTrend = _ensureChartData(trends.bids_over_time, totalBids);
+  const responsesTrend = _ensureChartData(trends.responses_over_time, winLoss?.draft ?? 0);
+  const dueThisWeekTrend = _ensureChartData(trends.due_over_time, dueThisWeek);
+  const winRateSlice =
+    winRate != null
+      ? [
+          { name: "Won", value: winRate },
+          { name: "Other", value: Math.max(0, 100 - winRate) },
+        ]
+      : [
+          { name: "Won", value: 0 },
+          { name: "Other", value: 100 },
+        ];
+
+  // Responses bar chart: Draft, Submitted, Won, Lost (always 4 bars for consistent layout)
+  const responsesBarData = winLoss
+    ? [
+        { name: "D", value: winLoss.draft ?? 0 },
+        { name: "S", value: winLoss.submitted ?? 0 },
+        { name: "W", value: winLoss.won ?? 0 },
+        { name: "L", value: winLoss.lost ?? 0 },
+      ]
+    : [
+        { name: "D", value: 0 },
+        { name: "S", value: 0 },
+        { name: "W", value: 0 },
+        { name: "L", value: 0 },
+      ];
+
   const tableBids = recentActivity.length > 0
     ? recentActivity.map((a, i) => ({
         id: a.bid_id || i,
@@ -212,11 +250,12 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 max-w-6xl mx-auto">
       <div className="pb-2">
-        <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-        <p className="text-gray-500 text-sm mt-1">Overview of bids, analysis, and activity</p>
+        <h1 className="text-[32px] font-bold text-[#212121]">Dashboard</h1>
+        <p className="text-[#616161] text-sm mt-1">Overview of bids, analysis, and activity</p>
       </div>
+      <HelpTip message="Use the Quick Stats to track bids and responses. Click on any bid to view details or run AI analysis." id="dashboard-tip" />
 
       {error && (dashboardData || bids.length > 0) && (
         <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
@@ -224,267 +263,113 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           title="Active Bids"
           value={String(totalBids)}
-          color="bg-primary-500"
+          color="bg-[#2196F3]"
           hint={last7Days > 0 ? `${last7Days} new bids fetched (7d)` : ""}
+          trend={last7Days > 0 ? `+${Math.min(last7Days, 99)}%` : (totalBids > 0 ? "+0%" : null)}
+          chart={
+            <ResponsiveContainer width={80} height={56}>
+              <BarChart data={activeBidsTrend} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
+                <Bar dataKey="value" fill="#2196F3" radius={[2, 2, 0, 0]} minPointSize={3} />
+              </BarChart>
+            </ResponsiveContainer>
+          }
         />
         <StatCard
           title="Responses In Progress"
           value={String(winLoss?.draft ?? 0)}
-          color="bg-amber-500"
+          color="bg-[#4CAF50]"
           hint="Draft responses"
+          trend="→0%"
+          chart={
+            <ResponsiveContainer width={80} height={56}>
+              <BarChart data={responsesBarData} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
+                <Bar dataKey="value" fill="#4CAF50" radius={[2, 2, 0, 0]} minPointSize={3} />
+              </BarChart>
+            </ResponsiveContainer>
+          }
         />
         <StatCard
           title="Due This Week"
           value={String(dueThisWeek)}
-          color="bg-red-500"
+          color="bg-[#FF9800]"
           hint="Submission deadlines"
+          trend={dueThisWeek > 0 ? `-${Math.min(dueThisWeek, 9)}%` : (dueThisWeek === 0 && bids.length > 0 ? "→0%" : null)}
+          chart={
+            <ResponsiveContainer width={80} height={56}>
+              <BarChart data={dueThisWeekTrend} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
+                <defs>
+                  <linearGradient id="dueThisWeekGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#FFC107" />
+                    <stop offset="100%" stopColor="#FF9800" />
+                  </linearGradient>
+                </defs>
+                <Bar dataKey="value" fill="url(#dueThisWeekGradient)" radius={[2, 2, 0, 0]} minPointSize={3} />
+              </BarChart>
+            </ResponsiveContainer>
+          }
         />
         <StatCard
           title="Win Rate"
           value={winRate != null ? `${winRate}%` : "—"}
-          color="bg-emerald-500"
+          color="bg-[#8b5cf6]"
           hint={winLoss ? `Won ${winLoss.won ?? 0} / Lost ${winLoss.lost ?? 0}` : ""}
+          trend={winRate != null && winRate > 0 ? "+2%" : null}
+          chart={
+            <ResponsiveContainer width={80} height={56}>
+              <PieChart margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
+                <Pie
+                  data={winRateSlice}
+                  innerRadius={14}
+                  outerRadius={22}
+                  paddingAngle={2}
+                  dataKey="value"
+                >
+                  {winRateSlice.map((slice, i) => (
+                    <Cell
+                      key={slice.name}
+                      fill={i === 0 ? "#8b5cf6" : "#E0E0E0"}
+                    />
+                  ))}
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
+          }
         />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="p-5">
-          <h2 className="text-base font-semibold text-gray-900 mb-4">Bid Workspace</h2>
-          <p className="text-xs text-gray-500 mb-4">Stages for each bid: discover, analyze, add quotes, finalize pricing, prepare documents, submit.</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {["Discover", "Analyze", "Quotes", "Pricing", "Documents", "Submit"].map((step, i) => {
-              const done =
-                (step === "Discover" && totalBids > 0) ||
-                (step === "Analyze" && analyzedCount > 0) ||
-                (step === "Quotes" && (winLoss?.draft ?? 0) > 0) ||
-                (step === "Pricing" && (winLoss?.submitted ?? 0) > 0);
-              return (
-                <span key={step} className="flex items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center justify-center w-8 h-8 rounded-full text-xs font-medium ${
-                      done ? "bg-emerald-100 text-emerald-700" : "bg-gray-200 text-gray-500"
-                    }`}
-                  >
-                    {done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
-                  </span>
-                  <span className="text-sm font-medium text-gray-700">{step}</span>
-                  {i < 5 && <ChevronDown className="h-4 w-4 text-gray-400 rotate-[-90deg]" />}
-                </span>
-              );
-            })}
-          </div>
-        </Card>
-        <Card className="p-5">
-          <h2 className="text-base font-semibold text-gray-900 mb-2">Activity &amp; Deadlines</h2>
-          <p className="text-xs text-gray-500 mb-3">Upcoming Deadlines</p>
-          {upcomingDeadlines.length === 0 ? (
-            <p className="text-sm text-gray-500">No upcoming deadlines. Fetch bids to see due dates.</p>
-          ) : (
-            <ul className="space-y-3">
-              {upcomingDeadlines.map((item, i) => (
-                <li key={item.bid_id || i} className="flex items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-primary-600">
-                    <Clock className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-gray-900 truncate">{item.title || item.bid_id}</p>
-                    <p className="text-xs text-gray-500">
-                      {item.end_date ? new Date(item.end_date).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : ""}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => navigate("/bids")}
-                    className="text-xs font-medium text-primary-600 hover:text-primary-700 shrink-0"
-                  >
-                    View
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      </div>
-
-      {/* Charts: open card to see chart (per doc UI) */}
-      <div className="space-y-4">
-        <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
-          <BarChart2 className="h-5 w-5 text-primary-500" />
-          Charts
-        </h2>
-        <p className="text-sm text-gray-500">Click a card to expand and view the chart.</p>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {/* Compliance breakdown */}
-          <Card
-            className={`overflow-hidden transition-all cursor-pointer hover:shadow-md ${expandedChart === "compliance" ? "ring-2 ring-primary-500" : ""}`}
-            onClick={() => setExpandedChart(expandedChart === "compliance" ? null : "compliance")}
-          >
-            <div className="flex items-center justify-between p-4">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-purple-50 rounded-lg">
-                  <BarChart2 className="h-5 w-5 text-purple-600" />
-                </div>
-                <div>
-                  <p className="font-semibold text-gray-900">Compliance breakdown</p>
-                  <p className="text-xs text-gray-500">{statusCount} statuses</p>
-                </div>
-              </div>
-              {expandedChart === "compliance" ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
-            </div>
-            {expandedChart === "compliance" && (
-              <div className="px-4 pb-4 pt-0 border-t border-gray-100">
-                {compliancePieData.length === 0 ? (
-                  <p className="text-sm text-gray-500 py-6 text-center">No compliance data yet. Run analysis on bids.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={220}>
-                    <PieChart>
-                      <Pie
-                        data={compliancePieData}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={50}
-                        outerRadius={80}
-                        paddingAngle={2}
-                        dataKey="value"
-                        label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                      >
-                        {compliancePieData.map((_, i) => (
-                          <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip formatter={(value) => [value, "Count"]} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            )}
-          </Card>
-
-          {/* Bids by category */}
-          <Card
-            className={`overflow-hidden transition-all cursor-pointer hover:shadow-md ${expandedChart === "category" ? "ring-2 ring-primary-500" : ""}`}
-            onClick={() => setExpandedChart(expandedChart === "category" ? null : "category")}
-          >
-            <div className="flex items-center justify-between p-4">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-teal-50 rounded-lg">
-                  <BarChart2 className="h-5 w-5 text-teal-600" />
-                </div>
-                <div>
-                  <p className="font-semibold text-gray-900">Bids by category</p>
-                  <p className="text-xs text-gray-500">{categoryInsights.length} keywords</p>
-                </div>
-              </div>
-              {expandedChart === "category" ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
-            </div>
-            {expandedChart === "category" && (
-              <div className="px-4 pb-4 pt-0 border-t border-gray-100">
-                {categoryBarData.length === 0 ? (
-                  <p className="text-sm text-gray-500 py-6 text-center">No category data. Fetch bids with keywords.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={220}>
-                    <BarChart data={categoryBarData} layout="vertical" margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                      <XAxis type="number" />
-                      <YAxis type="category" dataKey="name" width={70} tick={{ fontSize: 11 }} />
-                      <Tooltip />
-                      <Bar dataKey="count" fill="#2196F3" radius={[0, 4, 4, 0]} name="Bids" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            )}
-          </Card>
-
-          {/* Response outcomes (Win/Loss) */}
-          <Card
-            className={`overflow-hidden transition-all cursor-pointer hover:shadow-md ${expandedChart === "winloss" ? "ring-2 ring-primary-500" : ""}`}
-            onClick={() => setExpandedChart(expandedChart === "winloss" ? null : "winloss")}
-          >
-            <div className="flex items-center justify-between p-4">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-emerald-50 rounded-lg">
-                  <BarChart2 className="h-5 w-5 text-emerald-600" />
-                </div>
-                <div>
-                  <p className="font-semibold text-gray-900">Response outcomes</p>
-                  <p className="text-xs text-gray-500">Won / Lost / Draft</p>
-                </div>
-              </div>
-              {expandedChart === "winloss" ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
-            </div>
-            {expandedChart === "winloss" && (
-              <div className="px-4 pb-4 pt-0 border-t border-gray-100">
-                {winLossBarData.length === 0 ? (
-                  <p className="text-sm text-gray-500 py-6 text-center">No response data yet. Create responses to see outcomes.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={220}>
-                    <BarChart data={winLossBarData} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
-                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey="count" fill="#14b8a6" radius={[4, 4, 0, 0]} name="Count" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            )}
-          </Card>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        <div className="lg:col-span-2 space-y-6">
-          <Card className="overflow-hidden">
-            <h2 className="font-semibold text-lg text-gray-900 mb-4 pb-2 border-b border-gray-100">Quick Stats</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-h-[120px]">
-              <div className="flex items-center gap-3 rounded-lg bg-gray-50 border border-gray-100 p-4">
-                <FileText className="h-8 w-8 text-primary-500" />
-                <div>
-                  <p className="font-medium text-gray-900">{totalBids} total bids</p>
-                  <p className="text-sm text-gray-500">Stored in MongoDB</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 rounded-lg bg-gray-50 border border-gray-100 p-4">
-                <FileText className="h-8 w-8 text-teal-500" />
-                <div>
-                  <p className="font-medium text-gray-900">{analyzedCount} analyzed</p>
-                  <p className="text-sm text-gray-500">AI requirements extracted</p>
-                </div>
-              </div>
-            </div>
-          </Card>
-
-          <Card className="overflow-hidden">
-            <div className="flex justify-between items-center mb-4 pb-2 border-b border-gray-100">
-              <h2 className="font-semibold text-lg text-gray-900">Recent Bids</h2>
+      {/* Recent bids + alerts row */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <div className="xl:col-span-2">
+          <div className="bg-white rounded-lg shadow-sm border border-[#E0E0E0] overflow-hidden">
+            <div className="flex justify-between items-center px-5 py-4 border-b border-[#E0E0E0]">
+              <h2 className="text-[20px] font-semibold text-[#212121]">Recent Bids</h2>
               <button
                 type="button"
                 onClick={() => navigate("/bids")}
-                className="text-sm text-primary-600 hover:text-primary-700 font-medium"
+                className="text-sm text-[#2196F3] hover:text-[#1976D2] font-medium"
               >
                 View all →
               </button>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
-                <thead className="text-gray-500 border-b border-gray-200">
+                <thead className="bg-[#F5F5F5]">
                   <tr>
-                    <th className="p-3 font-medium">Bid No</th>
-                    <th className="p-3 font-medium">Title</th>
-                    <th className="p-3 font-medium">Department</th>
-                    <th className="p-3 font-medium">Deadline</th>
-                    <th className="p-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-semibold text-[#616161]">Bid No</th>
+                    <th className="px-4 py-3 font-semibold text-[#616161]">Title</th>
+                    <th className="px-4 py-3 font-semibold text-[#616161]">Department</th>
+                    <th className="px-4 py-3 font-semibold text-[#616161]">Deadline</th>
+                    <th className="px-4 py-3 font-semibold text-[#616161]">Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pageBids.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="p-6 text-center text-gray-500">
+                      <td colSpan={5} className="p-6 text-center text-[#9E9E9E]">
                         No bids yet. Go to All Bids → Fetch from GeM
                       </td>
                     </tr>
@@ -492,14 +377,14 @@ export default function Dashboard() {
                     pageBids.map((row) => (
                       <tr
                         key={row.id}
-                        className="border-b border-gray-100 hover:bg-gray-50 cursor-pointer"
+                        className="border-b border-[#E0E0E0] hover:bg-[#FAFAFA] cursor-pointer"
                         onClick={() => navigate("/bids")}
                       >
-                        <td className="p-3 text-gray-900 font-medium">{row.bidNo}</td>
-                        <td className="p-3 text-gray-900">{row.title}</td>
-                        <td className="p-3 text-gray-600">{row.department}</td>
-                        <td className="p-3 text-gray-600">{row.deadline}</td>
-                        <td className="p-3">
+                        <td className="px-4 py-3 text-[#212121] font-medium">{row.bidNo}</td>
+                        <td className="px-4 py-3 text-[#212121]">{row.title}</td>
+                        <td className="px-4 py-3 text-[#616161]">{row.department}</td>
+                        <td className="px-4 py-3 text-[#616161]">{row.deadline}</td>
+                        <td className="px-4 py-3">
                           <StatusBadge status={row.status} />
                         </td>
                       </tr>
@@ -509,40 +394,36 @@ export default function Dashboard() {
               </table>
             </div>
             {totalPages > 1 && (
-              <div className="flex justify-end gap-1 mt-4">
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPage(p)}
-                    className={`px-3 py-1 rounded text-sm font-medium transition ${
-                      p === page
-                        ? "bg-primary-500 text-white"
-                        : "border border-gray-200 hover:bg-gray-50"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
+              <div className="flex justify-end gap-2 px-4 py-3 border-t border-[#E0E0E0]">
+                <button type="button" onClick={() => setPage(Math.max(1, page - 1))} className="p-1.5 text-[#616161] hover:bg-[#E0E0E0] rounded">
+                  &lt;
+                </button>
+                <span className="flex items-center justify-center w-8 h-8 rounded-full border-2 border-[#2196F3] text-[#2196F3] text-sm font-medium">
+                  {page}
+                </span>
+                <button type="button" onClick={() => setPage(Math.min(totalPages, page + 1))} className="p-1.5 text-[#616161] hover:bg-[#E0E0E0] rounded">
+                  &gt;
+                </button>
               </div>
             )}
-          </Card>
+          </div>
         </div>
 
-        <div className="space-y-6">
-          <Card>
-            <h2 className="font-semibold text-lg text-gray-900 mb-4 pb-2 border-b border-gray-100">Alerts</h2>
-            <div className="space-y-3">
-              {alerts.map((a) => (
-                <AlertPanel
-                  key={a.id}
-                  title={a.title}
-                  description={a.description}
-                  variant={a.variant}
-                />
-              ))}
-            </div>
-          </Card>
+        {/* Right column: Alerts (light gray bg per spec) */}
+        <div className="space-y-4 xl:sticky xl:top-24 self-start bg-[#F5F5F5] rounded-lg p-4 -m-4 xl:m-0 xl:p-0 xl:bg-transparent">
+          <h2 className="text-[20px] font-semibold text-[#212121] mb-4">Alerts</h2>
+          <div className="space-y-3">
+            {alerts.map((a) => (
+              <AlertPanel
+                key={a.id}
+                title={a.title}
+                description={a.description}
+                variant={a.variant}
+                actionLabel={a.id === "need-analysis" ? "View Bid" : a.id === "new-bids" ? "Details" : a.id === "welcome" ? "Get Started" : "View all"}
+                onAction={() => navigate("/bids")}
+              />
+            ))}
+          </div>
           {topBids.length > 0 && (
             <Card>
               <h2 className="font-semibold text-lg text-gray-900 mb-4 pb-2 border-b border-gray-100">
@@ -590,6 +471,302 @@ export default function Dashboard() {
             </Card>
           )}
         </div>
+      </div>
+
+      {/* Main content area: workspace, activity, charts, quick stats */}
+      <div className="space-y-6">
+        {/* Bid workspace + Activity & Deadlines - 2 columns */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Bid workspace */}
+            <Card className="p-5">
+              <h2 className="text-base font-semibold text-gray-900 mb-4">Bid Workspace</h2>
+              <p className="text-xs text-gray-500 mb-4">
+                Stages for each bid: discover, analyze, add quotes, finalize pricing, prepare documents, submit.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {["Discover", "Analyze", "Quotes", "Pricing", "Documents", "Submit"].map((step, i) => {
+                  const done =
+                    (step === "Discover" && totalBids > 0) ||
+                    (step === "Analyze" && analyzedCount > 0) ||
+                    (step === "Quotes" && (winLoss?.draft ?? 0) > 0) ||
+                    (step === "Pricing" && (winLoss?.submitted ?? 0) > 0);
+                  return (
+                    <span key={step} className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center justify-center w-8 h-8 rounded-full text-xs font-medium ${
+                          done ? "bg-emerald-100 text-emerald-700" : "bg-gray-200 text-gray-500"
+                        }`}
+                      >
+                        {done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
+                      </span>
+                      <span className="text-sm font-medium text-gray-700">{step}</span>
+                      {i < 5 && <ChevronDown className="h-4 w-4 text-gray-400 rotate-[-90deg]" />}
+                    </span>
+                  );
+                })}
+              </div>
+            </Card>
+          {/* Activity & Deadlines */}
+          <Card className="p-5">
+              <h2 className="text-base font-semibold text-gray-900 mb-2">Activity &amp; Deadlines</h2>
+              <p className="text-xs text-gray-500 mb-3">Upcoming Deadlines</p>
+              {upcomingDeadlines.length === 0 ? (
+                <p className="text-sm text-gray-500">No upcoming deadlines. Fetch bids to see due dates.</p>
+              ) : (
+                <ul className="space-y-3">
+                  {upcomingDeadlines.map((item, i) => (
+                    <li key={item.bid_id || i} className="flex items-center gap-3">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-primary-600">
+                        <Clock className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-gray-900 truncate">{item.title || item.bid_id}</p>
+                        <p className="text-xs text-gray-500">
+                          {formatDate(item.end_date)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/bids")}
+                        className="text-xs font-medium text-primary-600 hover:text-primary-700 shrink-0"
+                      >
+                        View
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+        </div>
+
+        {/* Charts - vertical fixed section, full width, before Quick Stats */}
+        <div className="w-full">
+          <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2 mb-2">
+            <BarChart2 className="h-5 w-5 text-primary-500" />
+            Charts
+          </h2>
+          <p className="text-sm text-gray-500 mb-4">Click a card to expand and view the chart.</p>
+          <div className="flex flex-col gap-4">
+              {/* Compliance breakdown */}
+              <Card
+                className={`transition-all cursor-pointer hover:shadow-md ${
+                  expandedChart === "compliance" ? "ring-2 ring-primary-500 overflow-visible" : "overflow-hidden"
+                }`}
+                onClick={() => setExpandedChart(expandedChart === "compliance" ? null : "compliance")}
+              >
+                <div className="flex items-center justify-between p-4">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 bg-purple-50 rounded-lg">
+                      <BarChart2 className="h-5 w-5 text-purple-600" />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-gray-900">Compliance breakdown</p>
+                      <p className="text-xs text-gray-500">{statusCount} statuses</p>
+                    </div>
+                  </div>
+                  {expandedChart === "compliance" ? (
+                    <ChevronUp className="h-5 w-5 text-gray-400" />
+                  ) : (
+                    <ChevronDown className="h-5 w-5 text-gray-400" />
+                  )}
+                </div>
+                {expandedChart === "compliance" && (
+                  <div className="px-4 pb-4 pt-0 border-t border-gray-100 w-full">
+                    {compliancePieData.length === 0 ? (
+                      <p className="text-sm text-gray-500 py-6 text-center">
+                        No compliance data yet. Run analysis on bids.
+                      </p>
+                    ) : (
+                      <div className="w-full h-[260px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                          <Pie
+                            data={compliancePieData}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={50}
+                            outerRadius={80}
+                            paddingAngle={2}
+                            dataKey="value"
+                            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                          >
+                            {compliancePieData.map((_, i) => (
+                              <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+                            ))}
+                          </Pie>
+                          <Tooltip formatter={(value) => [value, "Count"]} />
+                        </PieChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+
+              {/* Bids by category */}
+              <Card
+                className={`transition-all cursor-pointer hover:shadow-md ${
+                  expandedChart === "category" ? "ring-2 ring-primary-500 overflow-visible" : "overflow-hidden"
+                }`}
+                onClick={() => setExpandedChart(expandedChart === "category" ? null : "category")}
+              >
+                <div className="flex items-center justify-between p-4">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 bg-teal-50 rounded-lg">
+                      <BarChart2 className="h-5 w-5 text-teal-600" />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-gray-900">Bids by category</p>
+                      <p className="text-xs text-gray-500">{categoryInsights.length} keywords</p>
+                    </div>
+                  </div>
+                  {expandedChart === "category" ? (
+                    <ChevronUp className="h-5 w-5 text-gray-400" />
+                  ) : (
+                    <ChevronDown className="h-5 w-5 text-gray-400" />
+                  )}
+                </div>
+                {expandedChart === "category" && (
+                  <div className="px-4 pb-4 pt-0 border-t border-gray-100 w-full">
+                    {categoryBarData.length === 0 ? (
+                      <p className="text-sm text-gray-500 py-6 text-center">
+                        No category data. Fetch bids with keywords.
+                      </p>
+                    ) : (
+                      <div className="w-full h-[260px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                          data={categoryBarData}
+                          layout="vertical"
+                          margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
+                        >
+                          <XAxis type="number" />
+                          <YAxis type="category" dataKey="name" width={70} tick={{ fontSize: 11 }} />
+                          <Tooltip />
+                          <Bar dataKey="count" fill="#2196F3" radius={[0, 4, 4, 0]} name="Bids" />
+                        </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+
+              {/* Response outcomes (Win/Loss) */}
+              <Card
+                className={`transition-all cursor-pointer hover:shadow-md ${
+                  expandedChart === "winloss" ? "ring-2 ring-primary-500 overflow-visible" : "overflow-hidden"
+                }`}
+                onClick={() => setExpandedChart(expandedChart === "winloss" ? null : "winloss")}
+              >
+                <div className="flex items-center justify-between p-4">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 bg-emerald-50 rounded-lg">
+                      <BarChart2 className="h-5 w-5 text-emerald-600" />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-gray-900">Response outcomes</p>
+                      <p className="text-xs text-gray-500">Won / Lost / Draft</p>
+                    </div>
+                  </div>
+                  {expandedChart === "winloss" ? (
+                    <ChevronUp className="h-5 w-5 text-gray-400" />
+                  ) : (
+                    <ChevronDown className="h-5 w-5 text-gray-400" />
+                  )}
+                </div>
+                {expandedChart === "winloss" && (
+                  <div className="px-4 pb-4 pt-0 border-t border-gray-100 w-full">
+                    {winLossBarData.length === 0 ? (
+                      <p className="text-sm text-gray-500 py-6 text-center">
+                        No response data yet. Create responses to see outcomes.
+                      </p>
+                    ) : (
+                      <div className="w-full h-[260px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={winLossBarData} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
+                          <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} />
+                          <Tooltip />
+                          <Legend />
+                          <Bar dataKey="count" fill="#14b8a6" radius={[4, 4, 0, 0]} name="Count" />
+                        </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+          </div>
+        </div>
+
+        {/* Quick Stats - full width below */}
+        <Card className="overflow-hidden">
+            <h2 className="text-[20px] font-semibold text-[#212121] mb-4 pb-2 border-b border-[#E0E0E0]">Quick Stats</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-h-[100px]">
+              <div className="flex items-center gap-3 rounded-lg bg-[#F5F5F5] border border-[#E0E0E0] p-4">
+                <FileText className="h-8 w-8 text-[#2196F3]" />
+                <div>
+                  <p className="font-medium text-[#212121]">{totalBids} total bids</p>
+                  <p className="text-sm text-[#9E9E9E]">Stored in MongoDB</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 rounded-lg bg-[#F5F5F5] border border-[#E0E0E0] p-4">
+                <FileText className="h-8 w-8 text-[#4CAF50]" />
+                <div>
+                  <p className="font-medium text-[#212121]">{analyzedCount} analyzed</p>
+                  <p className="text-sm text-[#9E9E9E]">AI requirements extracted</p>
+                </div>
+              </div>
+            </div>
+          </Card>
+
+        {topBids.length > 0 && (
+          <Card>
+            <h2 className="text-[20px] font-semibold text-[#212121] mb-4 pb-2 border-b border-[#E0E0E0]">
+              Top recommended bids (Go/No-Go)
+            </h2>
+            <ul className="space-y-3 text-sm">
+              {topBids.map((item, idx) => {
+                const b = item.bid || {};
+                const d = item.decision || {};
+                return (
+                  <li
+                    key={b._id || idx}
+                    className="flex items-start justify-between gap-3 border-b border-[#E0E0E0] pb-2 last:border-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#212121] truncate">
+                        {b.bid_id || b.id || "-"}
+                      </p>
+                      <p className="text-xs text-[#616161] mt-0.5 line-clamp-2">
+                        {b.title || "-"}
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
+                          d.label === "GO"
+                            ? "bg-[#4CAF50]/20 text-[#4CAF50]"
+                            : d.label === "NO_GO"
+                            ? "bg-[#F44336]/20 text-[#F44336]"
+                            : "bg-[#FF9800]/20 text-[#FF9800]"
+                        }`}
+                      >
+                        {d.label === "NO_GO" ? "NO-GO" : d.label || "BORDERLINE"}
+                      </span>
+                      {typeof d.score === "number" && (
+                        <span className="text-[10px] text-[#9E9E9E]">
+                          Score: {d.score}/100
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+        )}
       </div>
     </div>
   );

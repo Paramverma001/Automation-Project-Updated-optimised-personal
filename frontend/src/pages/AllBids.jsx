@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Search,
   FileText,
   RefreshCw,
-  X,
+  ArrowLeft,
   Download,
   Sparkles,
   Send,
@@ -28,12 +28,15 @@ import {
   Rocket,
   FileText as FileExcel,
   XCircle,
+  Trash2,
 } from "lucide-react";
 import Card from "../components/ui/Card";
 import StatusBadge from "../components/ui/StatusBadge";
+import HelpTip from "../components/ui/HelpTip";
 import DeadlineTimer from "../components/ui/DeadlineTimer";
 import API from "../services/api";
 import { useResponses } from "../store/ResponseContext";
+import { usePreferences } from "../store/PreferencesContext";
 import {
   getBidById,
   analyzeBid,
@@ -65,7 +68,8 @@ function DetailRow({ icon: Icon, label, value }) {
   );
 }
 
-function BidDetailModal({ bid, onClose, onCreateResponse }) {
+function BidDetailContent({ bid, onClose, onCreateResponse }) {
+  const { formatDate } = usePreferences();
   const [detail, setDetail] = useState(null);
   const [analysis, setAnalysis] = useState(null);
   const [compliance, setCompliance] = useState(null);
@@ -109,7 +113,11 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
   const compStatus = (compliance?.status || "").toUpperCase();
   const isPendingReview = compStatus === "PENDING_REVIEW" || compStatus === "REVIEW" || compStatus === "NOT_CHECKED" || !compStatus;
   const isReviewed = compStatus === "REVIEWED" || (detail || bid)?.analysis_reviewed_at || reviewedBids[bidId];
-  const showPendingBanner = analysis && compliance && isPendingReview && !isReviewed;
+  // "No analysis" placeholder has message; real analysis does not
+  const hasRealAnalysis = analysis && !analysis.message;
+  // Ensure key_requirements is always an array for safe display
+  const keyReqs = Array.isArray(analysis?.key_requirements) ? analysis.key_requirements : [];
+  const showPendingBanner = hasRealAnalysis && compliance && isPendingReview && !isReviewed;
 
   useEffect(() => {
     if (!bidId) return;
@@ -130,24 +138,49 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bidId]);
 
+  const getApiError = (err, fallback) => {
+    const d = err?.response?.data;
+    if (!d) return fallback;
+    const detail = d.detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
+    return d.message || fallback;
+  };
+
   const handleAnalyze = async () => {
+    if (!bidId) return;
     setAnalyzing(true);
     setAnalyzeError("");
     try {
-      const res = await analyzeBid(bidId);
-      const analysisData = res?.analysis || res;
-      const complianceData = res?.compliance || {};
-      setAnalysis(analysisData);
-      setCompliance(complianceData);
+      await analyzeBid(bidId);
+      // Refetch from server to ensure we have the stored analysis/compliance (avoids any response shape mismatch)
+      const [freshAnalysis, freshCompliance] = await Promise.all([
+        getBidAnalysis(bidId).catch(() => null),
+        getBidCompliance(bidId).catch(() => null),
+      ]);
+      if (freshAnalysis) setAnalysis(freshAnalysis);
+      if (freshCompliance) setCompliance(freshCompliance);
 
-      if (analysisData?.error) {
-        setAnalyzeError(analysisData.error);
+      if (freshAnalysis?.error) {
+        setAnalyzeError(freshAnalysis.error);
+      } else {
+        setAnalyzeError("");
       }
 
       const refreshed = await getBidById(bidId).catch(() => null);
       if (refreshed) setDetail(refreshed);
     } catch (err) {
-      const msg = err.response?.data?.detail || "Analysis failed. Please try again.";
+      const status = err?.response?.status;
+      const isTimeout =
+        err?.code === "ECONNABORTED" ||
+        status === 504 ||
+        err?.message?.toLowerCase().includes("timeout");
+      const isNotConfigured = status === 503;
+      const msg = isTimeout
+        ? "Analysis timed out (takes 1–2 min). Please try again."
+        : isNotConfigured
+          ? "AI analysis is not configured. Set OPENAI_API_KEY in backend/.env and restart the server."
+          : getApiError(err, "Analysis failed. Please try again.");
       setAnalyzeError(msg);
     } finally {
       setAnalyzing(false);
@@ -201,10 +234,16 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
 
   const handleDecision = async () => {
     if (!bidId) return;
-    setDecisionLoading(true); setDecisionError("");
-    try { const res = await runBidDecision(bidId); if (res?.decision) setDecision(res.decision); }
-    catch (err) { setDecisionError(err?.response?.data?.detail || "Failed to get decision"); }
-    finally { setDecisionLoading(false); }
+    setDecisionLoading(true);
+    setDecisionError("");
+    try {
+      const res = await runBidDecision(bidId);
+      if (res?.decision) setDecision(res.decision);
+    } catch (err) {
+      setDecisionError(getApiError(err, "Failed to get decision"));
+    } finally {
+      setDecisionLoading(false);
+    }
   };
 
   const handleDownloadPdf = async () => {
@@ -235,7 +274,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
 
   const workspaceSteps = [
     { label: "Discover", done: true, tab: "Overview" },
-    { label: "Analyze", done: !!analysis, tab: "Overview" },
+    { label: "Analyze", done: !!hasRealAnalysis, tab: "Overview" },
     { label: "Quotes", done: !!decision, action: "quotes" },
     { label: "Pricing", done: !!priceComparison?.sources?.length, tab: "Pricing" },
     { label: "Documents", done: !!(b?.pdf_extracted_text), tab: "Documents" },
@@ -257,18 +296,18 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
 
   const checklist = [
     { label: "Read Bid Document", done: !!(b?.pdf_extracted_text) },
-    { label: "Verify Eligibility", done: !!compliance },
-    { label: "Check Technical Specs", done: !!analysis },
+    { label: "Verify Eligibility", done: hasRealAnalysis && !!compliance },
+    { label: "Check Technical Specs", done: !!hasRealAnalysis },
     { label: "Download BOQ", done: false },
-    { label: "Prepare Compliance", done: !!compliance },
+    { label: "Prepare Compliance", done: hasRealAnalysis && !!compliance },
     { label: "Gather Documents", done: false },
   ];
   const checkDone = checklist.filter((i) => i.done).length;
   const checkPct = checklist.length ? Math.round((checkDone / checklist.length) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={onClose}>
-      <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[94vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
+    <div className="min-h-full">
+      <div className="bg-white w-full overflow-hidden flex flex-col min-h-full">
         {/* Header */}
         <div className="bg-gradient-to-r from-primary-600 via-primary-600 to-primary-700 text-white px-6 py-5 flex justify-between items-start gap-4 shrink-0">
           <div className="min-w-0 flex-1">
@@ -277,8 +316,9 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
           </div>
           <div className="flex items-center gap-3 shrink-0">
             <DeadlineTimer deadline={b?.end_date || b?.deadline || b?.last_date} className="!bg-white/20 !text-white !rounded-lg" />
-            <button onClick={onClose} className="p-2 rounded-lg hover:bg-white/20 transition-colors" aria-label="Close">
-              <X className="h-5 w-5" />
+            <button onClick={onClose} className="flex items-center gap-2 p-2 rounded-lg hover:bg-white/20 transition-colors" aria-label="Back">
+              <ArrowLeft className="h-5 w-5" />
+              <span className="text-sm font-medium">Back</span>
             </button>
           </div>
         </div>
@@ -335,7 +375,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
               <button type="button" onClick={markAsReviewed} className="shrink-0 px-4 py-2 text-sm font-medium rounded-lg bg-amber-600 text-white hover:bg-amber-700">Mark as reviewed</button>
             </section>
           )}
-          {detailTab === "Overview" && analysis && compliance && isReviewed && (
+          {detailTab === "Overview" && hasRealAnalysis && compliance && isReviewed && (
             <section className="border border-emerald-200 rounded-xl p-3 bg-emerald-50/50">
               <p className="text-sm font-medium text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0" /> Reviewed – re-run AI analysis to refresh compliance.
@@ -351,9 +391,9 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
                 <DetailRow
                   icon={Calendar}
                   label="Submission deadline"
-                  value={b?.end_date || b?.deadline || b?.last_date ? (typeof (b?.end_date || b?.deadline || b?.last_date) === "string" ? new Date(b.end_date || b.deadline || b.last_date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : String(b?.end_date || b?.deadline || b?.last_date)) : "—"}
+                  value={formatDate(b?.end_date || b?.deadline || b?.last_date, { dateTime: true })}
                 />
-                <DetailRow icon={Calendar} label="Start date" value={b?.start_date ? (typeof b.start_date === "string" ? new Date(b.start_date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : String(b.start_date)) : "—"} />
+                <DetailRow icon={Calendar} label="Start date" value={formatDate(b?.start_date, { dateTime: true })} />
                 <DetailRow icon={Building2} label="Buyer department" value={b?.buyer_dept || "—"} />
                 <DetailRow icon={Building2} label="Buyer ministry" value={b?.buyer_ministry || "—"} />
                 <DetailRow icon={Package} label="Category" value={b?.category || "—"} />
@@ -416,9 +456,9 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <section className="border border-gray-200 rounded-xl p-5 bg-white">
                   <h3 className="text-sm font-semibold text-gray-900 mb-3">Technical requirements</h3>
-                  {analysis?.key_requirements?.length > 0 ? (
+                  {keyReqs.length > 0 ? (
                     <ul className="space-y-2 text-sm">
-                      {(analysis.key_requirements).slice(0, 6).map((r, i) => (
+                      {keyReqs.slice(0, 6).map((r, i) => (
                         <li key={i} className="flex items-start gap-2">
                           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
                           <span className="text-gray-800 flex-1">{String(r)}</span>
@@ -539,7 +579,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
               </section>
 
               {/* Eligibility & certificates */}
-              {analysis && compliance && (
+              {hasRealAnalysis && compliance && (
                 <section className="border border-emerald-200 rounded-xl p-5 bg-emerald-50/30">
                   <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
                     <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
@@ -601,7 +641,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
               <div className="space-y-2">
                 {!analyzing && (
                   <button onClick={handleAnalyze} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 bg-primary-500 text-white rounded-xl font-medium hover:bg-primary-600 transition-colors shadow-sm">
-                    <Sparkles className="h-4 w-4" /> {analysis ? "Re-run AI Analysis" : "Run AI Analysis"}
+                    <Sparkles className="h-4 w-4" /> {hasRealAnalysis ? "Re-run AI Analysis" : "Run AI Analysis"}
                   </button>
                 )}
                 {analyzing && (
@@ -645,13 +685,13 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
 
           {/* === REQUIREMENTS === */}
           {detailTab === "Requirements" && (
-            analysis?.key_requirements?.length > 0 ? (
+            keyReqs.length > 0 ? (
               <section className="border-2 border-primary-200 rounded-xl p-5 bg-primary-50/50">
                 <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-3">
                   <ListChecks className="h-4 w-4 text-primary-600" /> Requirements
                 </h3>
                 {(() => {
-                  const reqs = analysis.key_requirements.slice(0, 25);
+                  const reqs = keyReqs.slice(0, 25);
                   const eligibility = (compliance?.eligibility_notes || []).map((n) => String(n).toLowerCase());
                   const deviations = (compliance?.deviations || []).map((d) => String(d).toLowerCase());
                   const hasCompliance = eligibility.length > 0 || deviations.length > 0;
@@ -666,7 +706,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
                   const metCount = statuses.filter((x) => x === "met").length;
                   const gapCount = statuses.filter((x) => x === "gap").length;
                   const checkedCount = metCount + gapCount;
-                  const totalReqs = analysis.key_requirements.length;
+                  const totalReqs = keyReqs.length;
                 return (
                   <>
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
@@ -713,8 +753,8 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
                         );
                       })}
                     </div>
-                    {analysis.key_requirements.length > 25 && (
-                      <p className="text-xs text-gray-500 mt-3">… and {analysis.key_requirements.length - 25} more</p>
+                    {keyReqs.length > 25 && (
+                      <p className="text-xs text-gray-500 mt-3">… and {keyReqs.length - 25} more</p>
                     )}
                   </>
                 );
@@ -726,7 +766,7 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
                 <p className="text-sm text-gray-500 mb-3">No requirements extracted yet.</p>
                 {!analyzing ? (
                   <button onClick={handleAnalyze} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-xl text-sm font-medium hover:bg-primary-600 transition-colors">
-                    <Sparkles className="h-4 w-4" /> {analysis ? "Re-run AI Analysis" : "Run AI Analysis"}
+                    <Sparkles className="h-4 w-4" /> {hasRealAnalysis ? "Re-run AI Analysis" : "Run AI Analysis"}
                   </button>
                 ) : (
                   <p className="text-sm text-gray-500 animate-pulse">Analyzing…</p>
@@ -951,20 +991,74 @@ function BidDetailModal({ bid, onClose, onCreateResponse }) {
   );
 }
 
+export { BidDetailContent };
+
 export default function AllBids() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { createResponse } = useResponses();
+  const { itemsPerPage, formatDate, compactMode } = usePreferences();
+  const urlQ = searchParams.get("q") ?? "";
   const [bids, setBids] = useState([]);
-  const [keyword, setKeyword] = useState("");
-  const [fetchKeyword, setFetchKeyword] = useState("");
-  const [filterText, setFilterText] = useState("");
+  const [keyword, setKeyword] = useState(urlQ);
+  const [fetchKeyword, setFetchKeyword] = useState(urlQ);
+  const [filterText, setFilterText] = useState(urlQ);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [selectedBid, setSelectedBid] = useState(null);
   const [history, setHistory] = useState([]);
   const [activeTab, setActiveTab] = useState("bids"); // bids | history
+  const [analyzingBidId, setAnalyzingBidId] = useState(null);
+  const [analyzeAllProgress, setAnalyzeAllProgress] = useState(null); // { done, total, current }
+
+  const getApiError = (err, fallback) => {
+    const d = err?.response?.data;
+    if (!d) return fallback;
+    const detail = d.detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
+    return d.message || fallback;
+  };
+
+  const handleAnalyzeRow = async (row, e) => {
+    e?.stopPropagation();
+    const bidId = row._id || row.id;
+    if (!bidId || analyzingBidId) return;
+    setAnalyzingBidId(bidId);
+    try {
+      await analyzeBid(bidId);
+      await loadBids();
+    } catch (err) {
+      alert(getApiError(err, "Analysis failed. Please try again."));
+    } finally {
+      setAnalyzingBidId(null);
+    }
+  };
+
+  const handleAnalyzeAll = async () => {
+    const unanalyzed = filtered.filter((r) => (r.analysis_status || "New") !== "Analyzed" && (r.analysis_status || "New") !== "Reviewed");
+    if (unanalyzed.length === 0) {
+      alert("All bids are already analyzed.");
+      return;
+    }
+    if (analyzeAllProgress) return;
+    setAnalyzeAllProgress({ done: 0, total: unanalyzed.length, current: "" });
+    for (let i = 0; i < unanalyzed.length; i++) {
+      const row = unanalyzed[i];
+      const bidId = row._id || row.id;
+      setAnalyzeAllProgress((p) => ({ ...p, current: row.title || row.bid_title || `Bid ${i + 1}` }));
+      try {
+        await analyzeBid(bidId);
+      } catch (err) {
+        console.error("Analyze failed for", bidId, err);
+      }
+      setAnalyzeAllProgress((p) => ({ ...p, done: i + 1 }));
+      if (i < unanalyzed.length - 1) await new Promise((r) => setTimeout(r, 3500)); // 3.5s between (rate limit: 20/min)
+    }
+    setAnalyzeAllProgress(null);
+    await loadBids();
+  };
 
   const handleCreateResponse = async (bidId) => {
     try {
@@ -979,7 +1073,7 @@ export default function AllBids() {
     setLoading(true);
     setError("");
     try {
-      const { data } = await API.get("/bids", { params: { keyword: fetchKeyword || undefined, limit: 100 } });
+      const { data } = await API.get("/bids", { params: { keyword: fetchKeyword || undefined, limit: itemsPerPage } });
       setBids(Array.isArray(data) ? data : []);
     } catch (err) {
       const msg = err?.response?.data?.detail
@@ -996,6 +1090,14 @@ export default function AllBids() {
     }
   };
 
+  // Sync URL ?q= param with fetchKeyword and filterText (from navbar search)
+  useEffect(() => {
+    const q = searchParams.get("q") ?? "";
+    setFetchKeyword(q);
+    setKeyword(q);
+    setFilterText(q);
+  }, [searchParams]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -1005,7 +1107,7 @@ export default function AllBids() {
     return () => { cancelled = true; };
   // we intentionally depend on fetchKeyword so changing history keyword reloads bids
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchKeyword]);
+  }, [fetchKeyword, itemsPerPage]);
 
   const [fetchResult, setFetchResult] = useState(null);
 
@@ -1122,6 +1224,7 @@ export default function AllBids() {
                 New bids fetched: {fetchResult.stored} stored{fetchResult.keyword ? ` for keyword "${fetchResult.keyword}"` : ""}. Run AI Analysis per bid to extract requirements.
               </p>
             )}
+            <HelpTip message="Click 'Analyze' to run AI extraction on a bid. Use 'View' to see full details and create a response." id="bids-tip" />
             <div className="flex flex-wrap items-center gap-3">
               <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -1149,35 +1252,57 @@ export default function AllBids() {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={handleAnalyzeAll}
+                disabled={!!analyzeAllProgress || filtered.filter((r) => (r.analysis_status || "New") !== "Analyzed" && (r.analysis_status || "New") !== "Reviewed").length === 0}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 font-medium hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                title="Run AI analysis on all unanalyzed bids (takes 1–2 min per bid)"
+              >
+                <Sparkles className="h-4 w-4" />
+                {analyzeAllProgress
+                  ? `Analyzing ${analyzeAllProgress.done}/${analyzeAllProgress.total}…`
+                  : "Analyze all"}
+              </button>
             </div>
           </div>
 
-          {/* Bids table */}
-          <Card className="overflow-hidden p-0 border border-gray-200/80 shadow-sm">
+          {/* Bids table – compact, no horizontal scroll */}
+          <Card className={`overflow-hidden p-0 border border-gray-200/80 shadow-sm ${compactMode ? "text-xs" : ""}`}>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
+              <table className={`w-full text-left table-fixed ${compactMode ? "text-xs" : "text-sm"}`} style={{ tableLayout: "fixed" }}>
+                <colgroup>
+                  <col style={{ width: "7%" }} />
+                  <col style={{ width: "24%" }} />
+                  <col style={{ width: "16%" }} />
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "8%" }} />
+                  <col style={{ width: "10%" }} />
+                  <col style={{ width: "10%" }} />
+                  <col style={{ width: "16%" }} />
+                </colgroup>
                 <thead>
                   <tr className="bg-gray-50 border-b border-gray-200">
-                    <th className="p-4 font-semibold text-gray-700">Bid No</th>
-                    <th className="p-4 font-semibold text-gray-700">Title</th>
-                    <th className="p-4 font-semibold text-gray-700">Category</th>
-                    <th className="p-4 font-semibold text-gray-700">Deadline</th>
-                    <th className="p-4 font-semibold text-gray-700">Status</th>
-                    <th className="p-4 font-semibold text-gray-700">Analysis</th>
-                    <th className="p-4 font-semibold text-gray-700">Compliance</th>
-                    <th className="p-4 font-semibold text-gray-700 text-right">Action</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Bid No</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Title</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Category</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Deadline</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Status</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Analysis</th>
+                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Compliance</th>
+                    <th className={`px-2 font-semibold text-gray-700 text-right ${compactMode ? "py-1.5" : "py-2.5"}`}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={8} className="p-10 text-center text-gray-500">
+                      <td colSpan={8} className="p-8 text-center text-gray-500">
                         Loading bids…
                       </td>
                     </tr>
                   ) : filtered.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-10 text-center text-gray-500">
+                      <td colSpan={8} className="p-8 text-center text-gray-500">
                         No bids yet. Use &quot;Fetch from GeM&quot; with a keyword to load bids.
                       </td>
                     </tr>
@@ -1187,47 +1312,57 @@ export default function AllBids() {
                         key={row._id || row.id || row.bid_id || row.tender_id || `row-${rowIdx}`}
                         className="border-b border-gray-100 hover:bg-primary-50/30 transition-colors"
                       >
-                        <td className="p-4 text-gray-900 font-medium whitespace-nowrap">{row.bid_id || row.tender_id || row.id || row.bidNo || "—"}</td>
-                        <td className="p-4 text-gray-900 max-w-[220px]" title={row.title || row.bid_title || row.tender_title || ""}>
-                          <span className="line-clamp-2 text-sm">{row.title || row.bid_title || row.tender_title || "—"}</span>
+                        <td className={`px-2 text-gray-900 font-medium truncate ${compactMode ? "py-1" : "py-2"}`} title={row.bid_id || row.tender_id || row.id || row.bidNo || "—"}>
+                          {row.bid_id || row.tender_id || row.id || row.bidNo || "—"}
                         </td>
-                        <td className="p-4 text-gray-600 text-sm">{row.category || "—"}</td>
-                        <td className="p-4 text-gray-600 text-sm whitespace-nowrap">
-                          {(() => {
-                            const d = row.end_date || row.deadline || row.last_date;
-                            if (!d) return "—";
-                            try { return new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch { return String(d); }
-                          })()}
+                        <td className={`px-2 text-gray-900 min-w-0 ${compactMode ? "py-1" : "py-2"}`} title={row.title || row.bid_title || row.tender_title || ""}>
+                          <span className="block truncate">{row.title || row.bid_title || row.tender_title || "—"}</span>
                         </td>
-                        <td className="p-4">
+                        <td className={`px-2 text-gray-600 min-w-0 ${compactMode ? "py-1" : "py-2"}`} title={row.category || "—"}>
+                          <span className="block truncate">{row.category || "—"}</span>
+                        </td>
+                        <td className={`px-2 text-gray-600 text-xs whitespace-nowrap ${compactMode ? "py-1" : "py-2"}`}>
+                          {formatDate(row.end_date || row.deadline || row.last_date)}
+                        </td>
+                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
                           <StatusBadge status={row.status || "Open"} />
                         </td>
-                        <td className="p-4">
+                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
                           <StatusBadge status={row.analysis_status || "New"} />
-                          {row.requirements_preview && (
-                            <p className="text-xs text-gray-500 mt-1 line-clamp-1 max-w-[150px]" title={row.requirements_preview}>{row.requirements_preview}</p>
-                          )}
                         </td>
-                        <td className="p-4">
+                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
                           {row.compliance_status ? (
-                            <div>
-                              <StatusBadge status={row.compliance_status} />
-                              {row.eligibility_preview && row.eligibility_preview !== "—" && (
-                                <p className="text-xs text-gray-500 mt-1 line-clamp-1 max-w-[150px]" title={row.eligibility_preview}>{row.eligibility_preview}</p>
-                              )}
-                            </div>
+                            <StatusBadge status={row.compliance_status} />
                           ) : (
                             <span className="text-xs text-gray-400">—</span>
                           )}
                         </td>
-                        <td className="p-4 text-right">
-                          <button
-                            onClick={() => setSelectedBid(row)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-500 text-white text-sm font-medium hover:bg-primary-600 transition-colors"
-                          >
-                            <FileText className="h-4 w-4" />
-                            View
-                          </button>
+                        <td className={`px-2 text-right ${compactMode ? "py-1" : "py-2"}`}>
+                          <div className="flex items-center justify-end gap-1 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={(e) => handleAnalyzeRow(row, e)}
+                              disabled={!!analyzingBidId || (row.analysis_status || "New") === "Analyzed" || (row.analysis_status || "New") === "Reviewed"}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500 text-white text-xs font-medium hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+                              title={(row.analysis_status || "New") === "Analyzed" || (row.analysis_status || "New") === "Reviewed" ? "Already analyzed" : "Run AI analysis"}
+                            >
+                              {analyzingBidId === (row._id || row.id) ? (
+                                <span className="animate-pulse">…</span>
+                              ) : (
+                                <>
+                                  <Sparkles className="h-3 w-3 shrink-0" />
+                                  <span className="hidden sm:inline">Analyze</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              onClick={() => navigate(`/bids/${row._id || row.id}`)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-primary-500 text-white text-xs font-medium hover:bg-primary-600 transition-colors shrink-0"
+                            >
+                              <FileText className="h-3 w-3" />
+                              View
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1240,41 +1375,65 @@ export default function AllBids() {
       )}
 
       {activeTab === "history" && (
-        <Card className="p-0 border border-gray-200/80 shadow-sm">
-          <div className="border-b border-gray-100 px-5 py-4 flex items-center justify-between gap-3">
+        <Card className={`p-0 border border-gray-200/80 shadow-sm ${compactMode ? "text-xs" : ""}`}>
+          <div className={`border-b border-gray-100 flex items-center justify-between gap-3 ${compactMode ? "px-4 py-2" : "px-5 py-4"}`}>
             <div>
               <h2 className="text-sm font-semibold text-gray-900">Search history</h2>
               <p className="text-xs text-gray-500">Recent keywords you fetched from GeM and how many bids are stored.</p>
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const { data } = await API.get("/history/searches");
-                  setHistory(Array.isArray(data) ? data : []);
-                } catch {
-                  // ignore for now; keep existing history
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 text-gray-700 bg-white hover:bg-gray-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { data } = await API.get("/history/searches");
+                    setHistory(Array.isArray(data) ? data : []);
+                  } catch {
+                    // ignore for now; keep existing history
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 text-gray-700 bg-white hover:bg-gray-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!history.length) return;
+                  if (!window.confirm("Clear all search history? This will permanently delete all stored bids.")) return;
+                  try {
+                    const { data } = await API.delete("/history/searches");
+                    setHistory([]);
+                    setBids([]);
+                    setFetchKeyword("");
+                    setKeyword("");
+                    alert(data?.message || "History cleared.");
+                  } catch (err) {
+                    alert(err?.response?.data?.detail || err?.message || "Failed to clear history.");
+                  }
+                }}
+                disabled={!history.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-red-200 text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear history
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
+            <table className={`w-full text-left ${compactMode ? "text-xs" : "text-sm"}`}>
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200">
-                  <th className="p-3 font-semibold text-gray-700">Keyword</th>
-                  <th className="p-3 font-semibold text-gray-700">Total bids stored</th>
-                  <th className="p-3 font-semibold text-gray-700">Last fetched at</th>
+                  <th className={`font-semibold text-gray-700 ${compactMode ? "p-2" : "p-3"}`}>Keyword</th>
+                  <th className={`font-semibold text-gray-700 ${compactMode ? "p-2" : "p-3"}`}>Total bids stored</th>
+                  <th className={`font-semibold text-gray-700 ${compactMode ? "p-2" : "p-3"}`}>Last fetched at</th>
                 </tr>
               </thead>
               <tbody>
                 {history.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="p-8 text-center text-gray-500 text-sm">
+                    <td colSpan={3} className={`text-center text-gray-500 ${compactMode ? "p-4 text-xs" : "p-8 text-sm"}`}>
                       No history yet. Fetch bids from GeM to see your recent searches here.
                     </td>
                   </tr>
@@ -1290,10 +1449,10 @@ export default function AllBids() {
                         setActiveTab("bids");
                       }}
                     >
-                      <td className="p-3 text-gray-900 text-sm">{h.keyword}</td>
-                      <td className="p-3 text-gray-700 text-sm">{h.bids_total}</td>
-                      <td className="p-3 text-gray-600 text-xs whitespace-nowrap">
-                        {h.last_scraped_at ? new Date(h.last_scraped_at).toLocaleString() : "—"}
+                      <td className={`text-gray-900 ${compactMode ? "p-2 text-xs" : "p-3 text-sm"}`}>{h.keyword}</td>
+                      <td className={`text-gray-700 ${compactMode ? "p-2 text-xs" : "p-3 text-sm"}`}>{h.bids_total}</td>
+                      <td className={`text-gray-600 whitespace-nowrap ${compactMode ? "p-2 text-xs" : "p-3 text-xs"}`}>
+                        {formatDate(h.last_scraped_at, { dateTime: true })}
                       </td>
                     </tr>
                   ))
@@ -1304,13 +1463,6 @@ export default function AllBids() {
         </Card>
       )}
 
-      {selectedBid && (
-        <BidDetailModal
-          bid={selectedBid}
-          onClose={() => { setSelectedBid(null); loadBids(); }}
-          onCreateResponse={handleCreateResponse}
-        />
-      )}
     </div>
   );
 }

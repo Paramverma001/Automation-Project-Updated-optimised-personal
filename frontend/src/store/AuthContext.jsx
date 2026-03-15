@@ -21,7 +21,17 @@ export const AuthProvider = ({ children }) => {
 
     try {
       const userData = await authService.getMe();
-      setUser(userData);
+      try {
+        const { getProfile } = await import("../services/profileService");
+        const profile = await getProfile();
+        setUser({
+          ...userData,
+          avatar_url: profile.avatar_url ?? userData.avatar_url,
+          full_name: [profile.first_name, profile.last_name].filter(Boolean).join(" ") || userData.full_name,
+        });
+      } catch {
+        setUser(userData);
+      }
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error("Auth failed:", err);
@@ -70,7 +80,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, register, logout, loading }}>
+    <AuthContext.Provider value={{ user, login, register, logout, loading, refreshUser: loadUser }}>
       {children}
     </AuthContext.Provider>
   );

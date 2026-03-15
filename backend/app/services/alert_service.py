@@ -12,7 +12,14 @@ COLLECTION = "user_preferences"
 DEFAULTS: Dict[str, Any] = {
     "in_app_notifications": True,
     "email_alerts_new_bids": True,
+    "email_deadline_reminder": True,
     "alert_keywords": [],
+    "items_per_page": 25,
+    "date_format": "DD/MM/YYYY",
+    "email_digest": "immediate",
+    "show_help_tips": True,
+    "auto_save_drafts": True,
+    "compact_mode": False,
 }
 
 
@@ -25,7 +32,14 @@ async def get_user_preferences(user_id: str) -> Dict[str, Any]:
         "user_id": doc.get("user_id", user_id),
         "in_app_notifications": doc.get("in_app_notifications", DEFAULTS["in_app_notifications"]),
         "email_alerts_new_bids": doc.get("email_alerts_new_bids", DEFAULTS["email_alerts_new_bids"]),
+        "email_deadline_reminder": doc.get("email_deadline_reminder", DEFAULTS["email_deadline_reminder"]),
         "alert_keywords": doc.get("alert_keywords", DEFAULTS["alert_keywords"]),
+        "items_per_page": doc.get("items_per_page", DEFAULTS["items_per_page"]),
+        "date_format": doc.get("date_format", DEFAULTS["date_format"]),
+        "email_digest": doc.get("email_digest", DEFAULTS["email_digest"]),
+        "show_help_tips": doc.get("show_help_tips", DEFAULTS["show_help_tips"]),
+        "auto_save_drafts": doc.get("auto_save_drafts", DEFAULTS["auto_save_drafts"]),
+        "compact_mode": doc.get("compact_mode", DEFAULTS["compact_mode"]),
     }
 
 
@@ -40,12 +54,42 @@ async def update_user_preferences(user_id: str, prefs: dict) -> Dict[str, Any]:
     if "email_alerts_new_bids" in prefs:
         update_fields["email_alerts_new_bids"] = bool(prefs["email_alerts_new_bids"])
 
+    if "email_deadline_reminder" in prefs:
+        update_fields["email_deadline_reminder"] = bool(prefs["email_deadline_reminder"])
+
     if "alert_keywords" in prefs:
         raw = prefs["alert_keywords"]
         if not isinstance(raw, list):
             raw = []
         keywords = [str(k).strip()[:100] for k in raw if str(k).strip()]
         update_fields["alert_keywords"] = keywords[:20]
+
+    if "items_per_page" in prefs:
+        try:
+            v = int(prefs["items_per_page"]) if prefs["items_per_page"] is not None else None
+            if v in (10, 25, 50):
+                update_fields["items_per_page"] = v
+        except (TypeError, ValueError):
+            pass
+
+    if "date_format" in prefs:
+        v = str(prefs["date_format"]).strip()
+        if v in ("DD/MM/YYYY", "MM/DD/YYYY"):
+            update_fields["date_format"] = v
+
+    if "email_digest" in prefs:
+        v = str(prefs["email_digest"]).strip()
+        if v in ("immediate", "daily"):
+            update_fields["email_digest"] = v
+
+    if "show_help_tips" in prefs:
+        update_fields["show_help_tips"] = bool(prefs["show_help_tips"])
+
+    if "auto_save_drafts" in prefs:
+        update_fields["auto_save_drafts"] = bool(prefs["auto_save_drafts"])
+
+    if "compact_mode" in prefs:
+        update_fields["compact_mode"] = bool(prefs["compact_mode"])
 
     if update_fields:
         await coll.update_one(

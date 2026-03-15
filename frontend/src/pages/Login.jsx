@@ -7,6 +7,8 @@ import { User, Building2, ArrowLeft, Eye, EyeOff } from "lucide-react";
 
 const LOGIN_AS_USER = "user";
 const LOGIN_AS_ORGANIZATION = "organization";
+const SAVED_EMAIL_KEY = "saved_login_email";
+const SAVE_EMAIL_PREF_KEY = "save_login_email";
 
 export default function Login() {
   const { login, user } = useAuth();
@@ -17,11 +19,12 @@ export default function Login() {
 
   const [loginAs, setLoginAs] = useState(LOGIN_AS_USER);
   const [showOrgRegistration, setShowOrgRegistration] = useState(false);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => localStorage.getItem(SAVED_EMAIL_KEY) || "");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [saveEmail, setSaveEmail] = useState(() => localStorage.getItem(SAVE_EMAIL_PREF_KEY) === "true");
 
   const [registering, setRegistering] = useState(false);
   const [orgFormData, setOrgFormData] = useState({
@@ -53,7 +56,13 @@ export default function Login() {
 
     try {
       await login(email, password);
-      // After login, user can access organizations - no separate organization login
+      if (saveEmail && email) {
+        localStorage.setItem(SAVED_EMAIL_KEY, email);
+        localStorage.setItem(SAVE_EMAIL_PREF_KEY, "true");
+      } else {
+        localStorage.removeItem(SAVED_EMAIL_KEY);
+        localStorage.removeItem(SAVE_EMAIL_PREF_KEY);
+      }
       navigate(from, { replace: true });
     } catch (err) {
       setError(getApiErrorMessage(err, "Login failed"));
@@ -478,6 +487,16 @@ export default function Login() {
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
+
+          <label className="flex items-center gap-2 mb-4 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={saveEmail}
+              onChange={(e) => setSaveEmail(e.target.checked)}
+              className="w-4 h-4 rounded border-gray-300 text-primary-500 focus:ring-primary-500"
+            />
+            <span className="text-sm text-gray-600">Save email on this device</span>
+          </label>
 
           {error && (
             <p className="text-sm text-red-600 mb-4" role="alert">

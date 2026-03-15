@@ -68,7 +68,146 @@ async def post_mark_all_read(current_user: User = Depends(current_active_user)):
 class PreferencesUpdate(BaseModel):
     in_app_notifications: Optional[bool] = None
     email_alerts_new_bids: Optional[bool] = None
+    email_deadline_reminder: Optional[bool] = None
     alert_keywords: Optional[List[str]] = Field(None, max_length=20)
+    items_per_page: Optional[int] = None
+    date_format: Optional[str] = None
+    email_digest: Optional[str] = None
+    show_help_tips: Optional[bool] = None
+    auto_save_drafts: Optional[bool] = None
+    compact_mode: Optional[bool] = None
+
+
+# ---------------------------------------------------------------------------
+# Settings schema (dynamic UI config)
+# ---------------------------------------------------------------------------
+
+SETTINGS_SCHEMA = {
+    "categories": [
+        {
+            "id": "notifications",
+            "label": "Notifications",
+            "icon": "bell",
+            "description": "Control how and when you receive alerts",
+            "fields": [
+                {
+                    "key": "in_app_notifications",
+                    "type": "toggle",
+                    "label": "In-app notifications",
+                    "description": "Show notifications in the app header",
+                    "default": True,
+                },
+                {
+                    "key": "email_alerts_new_bids",
+                    "type": "toggle",
+                    "label": "Email alerts for new bids",
+                    "description": "Receive email when new bids match your keywords",
+                    "default": True,
+                },
+                {
+                    "key": "email_deadline_reminder",
+                    "type": "toggle",
+                    "label": "Deadline reminders",
+                    "description": "Email reminder for upcoming bid deadlines",
+                    "default": True,
+                },
+                {
+                    "key": "alert_keywords",
+                    "type": "keywords",
+                    "label": "Alert keywords",
+                    "description": "Comma-separated. Leave empty for all bids.",
+                    "placeholder": "e.g. laptop, server, networking",
+                    "maxItems": 20,
+                },
+            ],
+        },
+        {
+            "id": "display",
+            "label": "Display",
+            "icon": "layout",
+            "description": "Customize how data is shown",
+            "fields": [
+                {
+                    "key": "items_per_page",
+                    "type": "select",
+                    "label": "Items per page",
+                    "description": "Rows shown in bids and responses lists",
+                    "options": [
+                        {"value": 10, "label": "10"},
+                        {"value": 25, "label": "25"},
+                        {"value": 50, "label": "50"},
+                    ],
+                    "default": 25,
+                },
+                {
+                    "key": "date_format",
+                    "type": "select",
+                    "label": "Date format",
+                    "description": "How dates are displayed",
+                    "options": [
+                        {"value": "DD/MM/YYYY", "label": "DD/MM/YYYY (e.g. 15/03/2025)"},
+                        {"value": "MM/DD/YYYY", "label": "MM/DD/YYYY (e.g. 03/15/2025)"},
+                    ],
+                    "default": "DD/MM/YYYY",
+                },
+                {
+                    "key": "compact_mode",
+                    "type": "toggle",
+                    "label": "Compact mode",
+                    "description": "Denser tables for more data on screen",
+                    "default": False,
+                },
+            ],
+        },
+        {
+            "id": "email",
+            "label": "Email",
+            "icon": "mail",
+            "description": "Email notification preferences",
+            "fields": [
+                {
+                    "key": "email_digest",
+                    "type": "select",
+                    "label": "Digest frequency",
+                    "description": "When to receive email notifications",
+                    "options": [
+                        {"value": "immediate", "label": "Immediate (as alerts occur)"},
+                        {"value": "daily", "label": "Daily digest"},
+                    ],
+                    "default": "immediate",
+                },
+            ],
+        },
+        {
+            "id": "general",
+            "label": "General",
+            "icon": "settings",
+            "description": "Application behavior",
+            "fields": [
+                {
+                    "key": "show_help_tips",
+                    "type": "toggle",
+                    "label": "Show help tips",
+                    "description": "Display contextual tips when using the platform",
+                    "default": True,
+                },
+                {
+                    "key": "auto_save_drafts",
+                    "type": "toggle",
+                    "label": "Auto-save drafts",
+                    "description": "Automatically save response drafts as you type",
+                    "default": True,
+                },
+            ],
+        },
+    ],
+}
+
+
+@router.get("/preferences/schema")
+async def get_preferences_schema(current_user: User = Depends(current_active_user)):
+    """Return dynamic schema for settings UI."""
+    return SETTINGS_SCHEMA
 
 
 # ---------------------------------------------------------------------------

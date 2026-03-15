@@ -11,6 +11,7 @@ export default defineConfig({
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
         timeout: 180000, // 3 min - GeM fetch can take 1-2 min
+        ws: true, // Forward WebSocket (notifications/ws) to backend
       },
     },
   },

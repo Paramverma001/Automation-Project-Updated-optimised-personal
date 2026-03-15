@@ -3,6 +3,10 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../store/AuthContext";
 import { getApiErrorMessage } from "../utils/errorHandler";
 
+const SAVED_REGISTER_EMAIL_KEY = "saved_register_email";
+const SAVED_REGISTER_NAME_KEY = "saved_register_name";
+const SAVE_REGISTER_PREF_KEY = "save_register_details";
+
 export default function Register() {
   const { register } = useAuth();
   const navigate = useNavigate();
@@ -10,11 +14,12 @@ export default function Register() {
 
   const from = location.state?.from?.pathname || "/dashboard";
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => localStorage.getItem(SAVED_REGISTER_EMAIL_KEY) || "");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
+  const [fullName, setFullName] = useState(() => localStorage.getItem(SAVED_REGISTER_NAME_KEY) || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [saveDetails, setSaveDetails] = useState(() => localStorage.getItem(SAVE_REGISTER_PREF_KEY) === "true");
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -29,6 +34,15 @@ export default function Register() {
 
     try {
       await register(email, password, fullName || undefined);
+      if (saveDetails) {
+        localStorage.setItem(SAVED_REGISTER_EMAIL_KEY, email);
+        localStorage.setItem(SAVED_REGISTER_NAME_KEY, fullName || "");
+        localStorage.setItem(SAVE_REGISTER_PREF_KEY, "true");
+      } else {
+        localStorage.removeItem(SAVED_REGISTER_EMAIL_KEY);
+        localStorage.removeItem(SAVED_REGISTER_NAME_KEY);
+        localStorage.removeItem(SAVE_REGISTER_PREF_KEY);
+      }
       navigate(from, { replace: true });
     } catch (err) {
       setError(getApiErrorMessage(err, "Registration failed"));
@@ -74,6 +88,16 @@ export default function Register() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
+
+        <label className="flex items-center gap-2 mb-4 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={saveDetails}
+            onChange={(e) => setSaveDetails(e.target.checked)}
+            className="w-4 h-4 rounded border-gray-300 text-primary-500 focus:ring-primary-500"
+          />
+          <span className="text-sm text-gray-600">Save email and name on this device</span>
+        </label>
 
         {error && (
           <div className="text-sm text-red-600 mb-4 space-y-1">

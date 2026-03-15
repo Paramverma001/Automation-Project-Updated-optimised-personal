@@ -1,6 +1,7 @@
 import { Component } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./store/AuthContext";
+import { PreferencesProvider } from "./store/PreferencesContext";
 import { BidProvider } from "./store/BidContext";
 import { ResponseProvider } from "./store/ResponseContext";
 import ProtectedRoute from "./routes/ProtectedRoute";
@@ -13,6 +14,7 @@ import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Dashboard from "./pages/Dashboard";
 import AllBids from "./pages/AllBids";
+import BidDetail from "./pages/BidDetail";
 import Profile from "./pages/Profile";
 import Keywords from "./pages/Keywords";
 import Reports from "./pages/Reports";
@@ -53,8 +55,9 @@ export default function App() {
   return (
     <ErrorBoundary>
     <AuthProvider>
-      <BidProvider>
-        <ResponseProvider>
+      <PreferencesProvider>
+        <BidProvider>
+          <ResponseProvider>
           <BrowserRouter>
             <Routes>
               <Route path="/" element={<Login />} />
@@ -71,6 +74,7 @@ export default function App() {
               >
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/bids" element={<AllBids />} />
+                <Route path="/bids/:bidId" element={<BidDetail />} />
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/keywords" element={<Keywords />} />
                 <Route path="/reports" element={<Reports />} />
@@ -85,8 +89,9 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" />} />
             </Routes>
           </BrowserRouter>
-        </ResponseProvider>
-      </BidProvider>
+          </ResponseProvider>
+        </BidProvider>
+      </PreferencesProvider>
     </AuthProvider>
     </ErrorBoundary>
   );

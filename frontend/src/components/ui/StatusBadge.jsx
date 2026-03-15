@@ -1,10 +1,10 @@
 import Badge from "./Badge";
 
 const statusVariant = {
-  open: "info",
+  open: "success",
   closed: "default",
   "in progress": "warning",
-  active: "info",
+  active: "success",
   draft: "warning",
   submitted: "info",
   "pending review": "warning",

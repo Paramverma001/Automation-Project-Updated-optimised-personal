@@ -12,6 +12,18 @@ export default {
           700: "#1976D2",
           900: "#0D47A1",
         },
+        success: { 500: "#4CAF50" },
+        warning: { 500: "#FF9800" },
+        error: { 500: "#F44336" },
+      },
+      fontFamily: {
+        sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
+      },
+      fontSize: {
+        h1: ["32px", { lineHeight: "1.2", fontWeight: "700" }],
+        h2: ["24px", { lineHeight: "1.3", fontWeight: "600" }],
+        h3: ["20px", { lineHeight: "1.4", fontWeight: "600" }],
+        h4: ["18px", { lineHeight: "1.4", fontWeight: "600" }],
       },
     },
   },

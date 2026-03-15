@@ -1,38 +1,45 @@
-const variants = {
-  error: "bg-red-50 border-red-200 text-red-800",
-  warning: "bg-amber-50 border-amber-200 text-amber-800",
-  info: "bg-blue-50 border-blue-200 text-blue-800",
-  success: "bg-green-50 border-green-200 text-green-800",
+import { Bell, AlertTriangle, Info, CheckCircle2 } from "lucide-react";
+
+const iconStyles = {
+  error: { icon: Bell, color: "text-[#F44336]" },
+  warning: { icon: AlertTriangle, color: "text-[#FF9800]" },
+  info: { icon: Info, color: "text-[#2196F3]" },
+  success: { icon: CheckCircle2, color: "text-[#4CAF50]" },
 };
 
 export default function AlertPanel({
   title,
   description,
   variant = "info",
+  actionLabel,
+  onAction,
   className = "",
 }) {
+  const { icon: Icon, color } = iconStyles[variant] ?? iconStyles.info;
+
   return (
     <div
-      className={`flex gap-3 p-4 rounded-lg border ${variants[variant]} ${className}`}
+      className={`flex gap-3 rounded-lg bg-white shadow-sm border border-[#E0E0E0] p-4 ${className}`}
       role="alert"
     >
-      <div
-        className={`h-3 w-3 mt-0.5 rounded-full shrink-0 ${
-          variant === "error"
-            ? "bg-red-500"
-            : variant === "warning"
-              ? "bg-amber-500"
-              : variant === "success"
-                ? "bg-green-500"
-                : "bg-blue-500"
-        }`}
-      />
-      <div className="min-w-0">
+      <div className="shrink-0">
+        <Icon className={`h-6 w-6 ${color}`} />
+      </div>
+      <div className="min-w-0 flex-1">
         {title && (
-          <p className="font-semibold text-sm">{title}</p>
+          <p className="font-semibold text-sm text-[#212121]">{title}</p>
         )}
         {description && (
-          <p className="text-xs opacity-90 mt-0.5">{description}</p>
+          <p className="text-sm text-[#616161] mt-0.5">{description}</p>
+        )}
+        {actionLabel && onAction && (
+          <button
+            type="button"
+            onClick={onAction}
+            className="mt-3 px-4 py-2 rounded bg-[#616161] text-white text-sm font-medium hover:bg-[#616161]/90"
+          >
+            {actionLabel}
+          </button>
         )}
       </div>
     </div>

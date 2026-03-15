@@ -30,6 +30,11 @@ export const getPreferences = async () => {
   return response.data;
 };
 
+export const getPreferencesSchema = async () => {
+  const response = await API.get("/notifications/preferences/schema");
+  return response.data;
+};
+
 export const updatePreferences = async (prefs) => {
   const response = await API.put("/notifications/preferences", prefs);
   return response.data;

@@ -22,7 +22,9 @@ import {
   XCircle,
 } from "lucide-react";
 import Card from "../components/ui/Card";
+import HelpTip from "../components/ui/HelpTip";
 import { useResponses } from "../store/ResponseContext";
+import { usePreferences } from "../store/PreferencesContext";
 
 const STEPS = [
   { id: "compliance", label: "Compliance", icon: ShieldCheck },
@@ -90,6 +92,7 @@ export default function Responses() {
     generateFinancialBid,
     generateComplianceExcel,
   } = useResponses();
+  const { itemsPerPage } = usePreferences();
 
   const [selectedId, setSelectedId] = useState(null);
   const [activeStepIdx, setActiveStepIdx] = useState(0);
@@ -133,7 +136,7 @@ export default function Responses() {
     }
   }
 
-  useEffect(() => { fetchResponses(); }, [fetchResponses]);
+  useEffect(() => { fetchResponses({ limit: itemsPerPage }); }, [fetchResponses, itemsPerPage]);
 
   useEffect(() => {
     if (selectedId) {
@@ -417,6 +420,7 @@ export default function Responses() {
         <h1 className="text-2xl font-bold text-gray-900">Bid Responses</h1>
         <p className="text-gray-500 text-sm mt-1">Manage responses, vendor quote matrix, and compliance documents</p>
       </div>
+      <HelpTip message="Complete each step: Compliance, Technical, Financial, Documents. Add vendor quotes for better comparison before submission." id="responses-tip" />
 
       {error && (
         <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2">

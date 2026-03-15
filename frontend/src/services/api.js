@@ -1,7 +1,9 @@
 import axios from "axios";
 
-// Use relative /api/v1 in dev so Vite proxy sends requests to backend (no CORS). Set VITE_API_BASE_URL for production.
-const baseURL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
+// In dev: use backend directly (avoids proxy timeouts on long requests like AI analysis).
+// In prod: use VITE_API_BASE_URL or relative /api/v1.
+const baseURL = import.meta.env.VITE_API_BASE_URL
+  ?? (import.meta.env.DEV ? "http://localhost:8000/api/v1" : "/api/v1");
 
 const API = axios.create({
   baseURL,
@@ -17,6 +19,9 @@ API.interceptors.request.use(
     const token = localStorage.getItem("token");
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (config.data instanceof FormData) {
+      delete config.headers["Content-Type"];
     }
     return config;
   },
