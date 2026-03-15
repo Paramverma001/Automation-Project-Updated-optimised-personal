@@ -75,6 +75,7 @@ class UserProfile(Base):
     department: Mapped[Optional[str]] = mapped_column(String(100))
     avatar_url: Mapped[Optional[str]] = mapped_column(String(500))
     preferences: Mapped[Optional[str]] = mapped_column(String(1000))  # JSON string
+    last_edited_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,

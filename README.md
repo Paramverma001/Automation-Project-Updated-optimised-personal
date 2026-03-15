@@ -201,12 +201,23 @@ CORS_ORIGINS=https://your-domain.com
 FRONTEND_PUBLIC_URL=https://your-domain.com
 API_PUBLIC_URL=https://api.your-domain.com
 
-# Build and run
+# frontend/.env (or build-time env vars when using Docker)
+# When frontend and API are on different domains, set:
+VITE_API_BASE_URL=https://api.your-domain.com/api/v1
+```
+
+**Build and run:**
+```bash
 docker compose up -d --build
 ```
 
 The frontend container serves the built React app via Nginx on port 80.
 Nginx proxies `/api/` requests to the backend container.
+
+**Production checklist:**
+- Set `CORS_ORIGINS` to your frontend URL (e.g. `https://app.example.com`)
+- Set `VITE_API_BASE_URL` if API is on a different domain (e.g. `https://api.example.com/api/v1`)
+- Use strong `SECRET_KEY` and `JWT_SECRET_KEY` (32+ bytes)
 
 For custom domains, put a reverse proxy (Cloudflare, Nginx, Caddy) in front.
 

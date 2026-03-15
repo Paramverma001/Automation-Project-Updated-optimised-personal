@@ -1,8 +1,5 @@
 import API from "./api";
-
-const API_ORIGIN = import.meta.env.VITE_API_BASE_URL
-  ? import.meta.env.VITE_API_BASE_URL.replace(/\/api\/v1\/?$/, "")
-  : (import.meta.env.DEV ? "http://localhost:8000" : "");
+import { API_ORIGIN } from "../config/constants";
 
 export const getProfile = () =>
   API.get("/users/profile").then((r) => r.data);

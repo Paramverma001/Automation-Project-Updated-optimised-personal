@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import * as authService from "../services/authService";
+import { STORAGE_KEYS } from "../config/constants";
+import { getItem, setItem, removeItem } from "../utils/safeStorage";
 
 const AuthContext = createContext();
-const TOKEN_KEY = "token";
 
 export const useAuth = () => useContext(AuthContext);
 
@@ -11,7 +12,7 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   const loadUser = useCallback(async () => {
-    const token = localStorage.getItem(TOKEN_KEY);
+    const token = getItem(STORAGE_KEYS.TOKEN);
 
     if (!token) {
       setUser(null);
@@ -36,7 +37,7 @@ export const AuthProvider = ({ children }) => {
       if (import.meta.env.DEV) {
         console.error("Auth failed:", err);
       }
-      localStorage.removeItem(TOKEN_KEY);
+      removeItem(STORAGE_KEYS.TOKEN);
       setUser(null);
     } finally {
       setLoading(false);
@@ -58,7 +59,7 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     const { data } = await authService.loginUser(email, password);
-    localStorage.setItem(TOKEN_KEY, data.access_token);
+    setItem(STORAGE_KEYS.TOKEN, data.access_token);
     await loadUser();
   };
 
@@ -70,12 +71,12 @@ export const AuthProvider = ({ children }) => {
       full_name: fullName,
     });
     const { data } = await authService.loginUser(email, password);
-    localStorage.setItem(TOKEN_KEY, data.access_token);
+    setItem(STORAGE_KEYS.TOKEN, data.access_token);
     await loadUser();
   };
 
   const logout = () => {
-    localStorage.removeItem(TOKEN_KEY);
+    removeItem(STORAGE_KEYS.TOKEN);
     setUser(null);
   };
 

@@ -51,17 +51,19 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             sent = await send_password_reset_email(user.email, token, user.email.split("@")[0])
             if not sent:
                 logger.error(f"Password reset email was not sent to {user.email} (SMTP failed or recipient not allowed)")
+                domain_hint = f" Use an @{settings.ALLOWED_EMAIL_DOMAIN} email address." if settings.ALLOWED_EMAIL_DOMAIN else ""
                 raise HTTPException(
                     status_code=503,
-                    detail="Password reset email could not be sent. Use an @eximatic.tech email address to receive the link, and ensure SMTP is configured.",
+                    detail=f"Password reset email could not be sent.{domain_hint} Ensure SMTP is configured.",
                 )
         except HTTPException:
             raise
         except Exception as e:
             logger.error(f"Failed to send password reset email to {user.email}: {e}", exc_info=True)
+            domain_hint = f" Use an @{settings.ALLOWED_EMAIL_DOMAIN} email." if settings.ALLOWED_EMAIL_DOMAIN else ""
             raise HTTPException(
                 status_code=503,
-                detail="Password reset email could not be sent. Please try again or use an @eximatic.tech email.",
+                detail=f"Password reset email could not be sent. Please try again.{domain_hint}",
             )
 
     async def on_after_request_verify(self, user: User, token: str, request: Optional[Request] = None):

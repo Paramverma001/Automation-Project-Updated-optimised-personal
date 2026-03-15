@@ -9,9 +9,11 @@ from urllib.parse import urlencode
 import httpx
 from playwright.async_api import async_playwright
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
-GEM_BIDPLUS_URL = "https://bidplus.gem.gov.in"
+GEM_BIDPLUS_URL = settings.GEM_BIDPLUS_URL
 GEM_ALL_BIDS_DATA_URL = f"{GEM_BIDPLUS_URL}/all-bids-data"
 
 
@@ -22,25 +24,39 @@ def _first(val) -> Any:
 
 
 def _normalize_gem_bid(b: Dict[str, Any]) -> Dict[str, Any]:
-    bid_id = str(b.get("id", ""))
-    bid_number = _first(b.get("b_bid_number"))
-    title = _first(b.get("b_category_name")) or _first(b.get("bd_category_name")) or bid_number or bid_id
+    bid_id = str(
+        b.get("id") or b.get("bid_id") or b.get("tender_id") or b.get("_id") or b.get("bidId") or ""
+    )
+    if isinstance(bid_id, dict):
+        bid_id = str(bid_id.get("id", bid_id.get("$oid", "")))
+    bid_number = _first(b.get("b_bid_number")) or b.get("bid_number") or b.get("bidNo")
+    title = (
+        _first(b.get("b_category_name"))
+        or _first(b.get("bd_category_name"))
+        or b.get("title")
+        or b.get("bid_title")
+        or b.get("tender_title")
+        or bid_number
+        or bid_id
+    )
+    if isinstance(title, list):
+        title = _first(title) or str(title)
     return {
         "id": bid_id,
         "bid_id": bid_id,
         "tender_id": bid_id,
         "bid_number": bid_number,
-        "title": title,
-        "bid_title": title,
-        "category": _first(b.get("b_category_name")),
-        "quantity": _first(b.get("b_total_quantity")),
-        "end_date": _first(b.get("final_end_date_sort")),
-        "start_date": _first(b.get("final_start_date_sort")),
+        "title": str(title) if title else "",
+        "bid_title": str(title) if title else "",
+        "category": _first(b.get("b_category_name")) or b.get("category"),
+        "quantity": _first(b.get("b_total_quantity")) or b.get("quantity"),
+        "end_date": _first(b.get("final_end_date_sort")) or b.get("end_date") or b.get("deadline") or b.get("last_date"),
+        "start_date": _first(b.get("final_start_date_sort")) or b.get("start_date"),
         "status": "Open" if _first(b.get("b_status")) == 1 else "Closed",
-        "source_url": f"{GEM_BIDPLUS_URL}/showbidDocument/{bid_id}" if bid_id else None,
-        "url": f"{GEM_BIDPLUS_URL}/showbidDocument/{bid_id}" if bid_id else None,
-        "buyer_dept": _first(b.get("ba_official_details_deptName")),
-        "buyer_ministry": _first(b.get("ba_official_details_minName")),
+        "source_url": f"{GEM_BIDPLUS_URL}/showbidDocument/{bid_id}" if bid_id else (b.get("url") or b.get("link")),
+        "url": f"{GEM_BIDPLUS_URL}/showbidDocument/{bid_id}" if bid_id else (b.get("url") or b.get("link")),
+        "buyer_dept": _first(b.get("ba_official_details_deptName")) or b.get("buyer_dept"),
+        "buyer_ministry": _first(b.get("ba_official_details_minName")) or b.get("buyer_ministry"),
     }
 
 
@@ -103,8 +119,28 @@ async def _get_session_cookies_and_csrf() -> tuple[Dict[str, str], str]:
             await browser.close()
 
 
+def _find_bid_list(obj: Any, depth: int = 0) -> Optional[List]:
+    """Recursively search for a list of bid-like dicts (have id/bid_id/tender_id)."""
+    if depth > 5:
+        return None
+    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+        sample = obj[0]
+        if any(k in sample for k in ("id", "bid_id", "tender_id", "b_bid_number", "_id")):
+            return obj
+    if isinstance(obj, dict):
+        for k in ("docs", "data", "rows", "result", "bids", "content", "aaData"):
+            found = _find_bid_list(obj.get(k), depth + 1)
+            if found:
+                return found
+        for v in obj.values():
+            found = _find_bid_list(v, depth + 1)
+            if found:
+                return found
+    return None
+
+
 def _extract_bids_from_response(data: Any) -> List[Dict[str, Any]]:
-    bids = []
+    raw = None
     if isinstance(data, dict):
         resp = data.get("response")
         if isinstance(resp, dict):
@@ -113,17 +149,21 @@ def _extract_bids_from_response(data: Any) -> List[Dict[str, Any]]:
                 raw = inner["docs"]
             else:
                 raw = resp.get("data") or resp.get("docs")
-        else:
+        if raw is None:
             raw = data.get("data") or data.get("bids") or data.get("rows") or data.get("result")
-        if isinstance(raw, list):
-            bids = [_normalize_gem_bid(b) for b in raw if isinstance(b, dict)]
-        elif isinstance(raw, dict) and "data" in raw:
-            bids = [_normalize_gem_bid(b) for b in raw.get("data", []) if isinstance(b, dict)]
-        elif isinstance(raw, dict):
-            bids = [_normalize_gem_bid(b) for b in raw.values() if isinstance(b, dict)]
-    elif isinstance(data, list):
-        bids = [_normalize_gem_bid(b) for b in data if isinstance(b, dict)]
-    return bids if isinstance(bids, list) else []
+        if raw is None:
+            raw = _find_bid_list(data)
+    elif isinstance(data, list) and data and isinstance(data[0], dict):
+        raw = data
+
+    if raw is None:
+        raw = _find_bid_list(data) if data else []
+
+    if isinstance(raw, list):
+        return [_normalize_gem_bid(b) for b in raw if isinstance(b, dict)]
+    if isinstance(raw, dict) and "data" in raw:
+        return [_normalize_gem_bid(b) for b in raw.get("data", []) if isinstance(b, dict)]
+    return []
 
 
 async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> List[Dict[str, Any]]:
@@ -131,33 +171,38 @@ async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> L
 
     async def handle_response(response):
         url = response.url or ""
-        if "all-bids" in url or "bids-data" in url:
+        if "bids-data" in url:
             try:
-                body = await response.json()
-                if body:
-                    captured.append(body)
+                if response.status == 200:
+                    body = await response.json()
+                    if body and (isinstance(body, (dict, list))):
+                        captured.append(body)
             except Exception:
                 pass
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             viewport={"width": 1280, "height": 720},
             locale="en-IN",
         )
         page = await context.new_page()
         page.on("response", handle_response)
         try:
-            await page.goto(f"{GEM_BIDPLUS_URL}/all-bids", wait_until="networkidle", timeout=45000)
-            await asyncio.sleep(2)
+            await page.goto(f"{GEM_BIDPLUS_URL}/all-bids", wait_until="domcontentloaded", timeout=60000)
+            await page.wait_for_load_state("networkidle", timeout=30000)
+            await asyncio.sleep(3)
             search_selectors = [
                 'input[name="searchBid"]',
+                'input[id="searchBid"]',
                 'input[placeholder*="Search"]',
                 'input[placeholder*="search"]',
+                'input[placeholder*="keyword"]',
                 'input[type="search"]',
                 '#searchBid',
                 'input.form-control',
+                'input[type="text"]',
             ]
             search_input = None
             for sel in search_selectors:
@@ -185,7 +230,7 @@ async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> L
             else:
                 if search_input:
                     await search_input.press("Enter")
-            await asyncio.sleep(5)
+            await asyncio.sleep(8)
             for data in captured:
                 bids = _extract_bids_from_response(data)
                 if bids:
@@ -255,37 +300,39 @@ async def fetch_bids_from_gem(
     bid_status: str = "ongoing_bids",
     sort: str = "Bid-End-Date-Oldest",
 ) -> List[Dict[str, Any]]:
-    bids = await _fetch_via_page_interaction(keyword=keyword, page_num=page_num)
-    if bids:
-        return bids
-    logger.info("Page interaction returned no bids, trying direct POST...")
+    # Try direct POST first (faster, more reliable than full page interaction)
     try:
         headers, csrf = await _get_session_cookies_and_csrf()
-        payload_obj: Dict[str, Any] = {
-            "param": {"searchBid": keyword, "searchType": "fullText"},
-            "filter": {
-                "bidStatusType": bid_status,
-                "byType": "all",
-                "highBidValue": "",
-                "byEndDate": {"from": "", "to": ""},
-                "sort": sort,
-            },
-        }
-        if page_num > 1:
-            payload_obj["page"] = page_num
-        payload_encoded = urlencode({"payload": json.dumps(payload_obj)})
-        body = f"{payload_encoded}&csrf_bd_gem_nk={csrf}"
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            resp = await client.post(GEM_ALL_BIDS_DATA_URL, headers=headers, content=body)
-            resp.raise_for_status()
-            data = resp.json()
-        bids = _extract_bids_from_response(data)
-        if bids:
-            logger.info("Fetched %d bids via direct POST", len(bids))
-        return bids
+        if csrf or headers.get("Cookie"):
+            payload_obj: Dict[str, Any] = {
+                "param": {"searchBid": keyword, "searchType": "fullText"},
+                "filter": {
+                    "bidStatusType": bid_status,
+                    "byType": "all",
+                    "highBidValue": "",
+                    "byEndDate": {"from": "", "to": ""},
+                    "sort": sort,
+                },
+            }
+            if page_num > 1:
+                payload_obj["page"] = page_num
+            payload_encoded = urlencode({"payload": json.dumps(payload_obj)})
+            body = f"{payload_encoded}&csrf_bd_gem_nk={csrf}" if csrf else payload_encoded
+            async with httpx.AsyncClient(timeout=90.0, follow_redirects=True) as client:
+                resp = await client.post(GEM_ALL_BIDS_DATA_URL, headers=headers, content=body)
+                resp.raise_for_status()
+                data = resp.json()
+            bids = _extract_bids_from_response(data)
+            if bids:
+                logger.info("Fetched %d bids via direct POST (keyword=%r)", len(bids), keyword)
+                return bids
     except Exception as e:
         logger.warning("Direct POST failed: %s", e)
-        return []
+
+    # Fallback: page interaction
+    logger.info("Trying page interaction for keyword=%r", keyword)
+    bids = await _fetch_via_page_interaction(keyword=keyword, page_num=page_num)
+    return bids
 
 
 async def fetch_gem_raw_debug(keyword: str = "laptop", page_num: int = 1) -> Dict[str, Any]:

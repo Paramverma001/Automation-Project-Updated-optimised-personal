@@ -1,9 +1,13 @@
 """Settings from environment variables (Pydantic). All values overridable via env; defaults are for local dev only."""
 
 import os
+from pathlib import Path
 from typing import List
 from pydantic import computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+_ENV_FILE = _BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -59,9 +63,11 @@ class Settings(BaseSettings):
     OPENAI_ORG_ID: str = ""   # Optional: your OpenAI org ID (for billing); from platform.openai.com/org
     QDRANT_HOST: str = "localhost"
     QDRANT_PORT: int = 6333
+    GEM_BIDPLUS_URL: str = "https://bidplus.gem.gov.in"
+    ALLOWED_EMAIL_DOMAIN: str = ""  # e.g. eximatic.tech - restrict password reset; empty = allow all
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_ENV_FILE) if _ENV_FILE.exists() else ".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore"
@@ -71,19 +77,21 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> List[str]:
         """CORS origins as list (from comma-separated CORS_ORIGINS string)."""
-        if not self.CORS_ORIGINS or not self.CORS_ORIGINS.strip():
-            # Default: allow common dev ports in development
-            if self.DEBUG or self.ENVIRONMENT == "development":
-                return [
-                    "http://localhost:3000",
-                    "http://localhost:5173",
-                    "http://localhost:5174",
-                    "http://127.0.0.1:3000",
-                    "http://127.0.0.1:5173",
-                    "http://127.0.0.1:5174",
-                ]
+        dev_ports = [
+            "http://localhost:3000",
+            "http://localhost:5173", "http://localhost:5174", "http://localhost:5175",
+            "http://localhost:5176", "http://localhost:5177", "http://localhost:5178",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5173", "http://127.0.0.1:5174", "http://127.0.0.1:5175",
+            "http://127.0.0.1:5176", "http://127.0.0.1:5177", "http://127.0.0.1:5178",
+        ]
+        from_cors = [x.strip() for x in (self.CORS_ORIGINS or "").split(",") if x.strip()]
+        if self.DEBUG or self.ENVIRONMENT == "development":
+            combined = list(dict.fromkeys(from_cors + dev_ports))
+            return combined
+        if not from_cors:
             return []
-        return [x.strip() for x in self.CORS_ORIGINS.split(",") if x.strip()]
+        return from_cors
     
     @property
     def mysql_url(self) -> str:

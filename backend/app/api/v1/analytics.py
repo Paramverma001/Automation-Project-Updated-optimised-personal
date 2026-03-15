@@ -11,6 +11,7 @@ from app.rate_limit import check_ai_rate_limit
 from app.services.analytics_service import (
     get_bid_statistics,
     get_category_insights,
+    get_dashboard_trends,
     get_recent_activity,
     get_win_loss_summary,
     get_financial_summary,
@@ -25,14 +26,16 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"])
 async def get_dashboard(
     current_user: User = Depends(current_active_user),
 ) -> Dict[str, Any]:
-    """Phase 4: Dashboard summary – total bids, recent activity, category insights."""
+    """Phase 4: Dashboard summary – total bids, recent activity, category insights, trends for charts."""
     stats = await get_bid_statistics()
     insights = await get_category_insights()
     recent = await get_recent_activity(limit=10)
+    trends = await get_dashboard_trends()
     return {
         "statistics": stats,
         "category_insights": insights,
         "recent_activity": recent,
+        "trends": trends,
     }
 
 

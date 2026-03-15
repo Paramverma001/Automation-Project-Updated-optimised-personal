@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 _store: Dict[str, Tuple[int, float]] = defaultdict(lambda: (0, 0.0))
 _lock = threading.Lock()
 
-AI_LIMIT_PER_MINUTE = 10
+AI_LIMIT_PER_MINUTE = 20  # Allow Analyze all to run ~every 3s per bid
 WINDOW_SECONDS = 60
 
 

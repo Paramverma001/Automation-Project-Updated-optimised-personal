@@ -15,6 +15,7 @@ from app.services.notification_service import (
     mark_read as svc_mark_read,
     mark_all_read,
     get_unread_count,
+    clear_all as svc_clear_all,
 )
 from app.services.ws_manager import ws_manager
 
@@ -59,6 +60,13 @@ async def post_mark_all_read(current_user: User = Depends(current_active_user)):
     """Mark all notifications as read."""
     count = await mark_all_read(str(current_user.id))
     return {"marked": count}
+
+
+@router.delete("")
+async def delete_clear_all(current_user: User = Depends(current_active_user)):
+    """Clear (delete) all notifications for the current user."""
+    count = await svc_clear_all(str(current_user.id))
+    return {"deleted": count}
 
 
 # ---------------------------------------------------------------------------

@@ -37,6 +37,8 @@ import DeadlineTimer from "../components/ui/DeadlineTimer";
 import API from "../services/api";
 import { useResponses } from "../store/ResponseContext";
 import { usePreferences } from "../store/PreferencesContext";
+import { STORAGE_KEYS } from "../config/constants";
+import { getItem, setItem } from "../utils/safeStorage";
 import {
   getBidById,
   analyzeBid,
@@ -93,9 +95,8 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
   };
 
   const bidId = bid?._id;
-  const REVIEWED_KEY = "gem_bid_reviewed";
   const [reviewedBids, setReviewedBids] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(REVIEWED_KEY)) || {}; } catch { return {}; }
+    try { return JSON.parse(getItem(STORAGE_KEYS.GEM_BID_REVIEWED) || "null") || {}; } catch { return {}; }
   });
   const markAsReviewed = async () => {
     if (!bidId) return;
@@ -107,7 +108,7 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
       setCompliance((prev) => prev ? { ...prev, status: "REVIEWED" } : prev);
       const next = { ...reviewedBids, [bidId]: true };
       setReviewedBids(next);
-      try { localStorage.setItem(REVIEWED_KEY, JSON.stringify(next)); } catch {}
+      setItem(STORAGE_KEYS.GEM_BID_REVIEWED, JSON.stringify(next));
     }
   };
   const compStatus = (compliance?.status || "").toUpperCase();
@@ -1276,9 +1277,9 @@ export default function AllBids() {
                   <col style={{ width: "24%" }} />
                   <col style={{ width: "16%" }} />
                   <col style={{ width: "9%" }} />
-                  <col style={{ width: "8%" }} />
-                  <col style={{ width: "10%" }} />
-                  <col style={{ width: "10%" }} />
+                  <col style={{ width: "7.5rem" }} />
+                  <col style={{ width: "7.5rem" }} />
+                  <col style={{ width: "7.5rem" }} />
                   <col style={{ width: "16%" }} />
                 </colgroup>
                 <thead>
@@ -1287,9 +1288,9 @@ export default function AllBids() {
                     <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Title</th>
                     <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Category</th>
                     <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Deadline</th>
-                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Status</th>
-                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Analysis</th>
-                    <th className={`px-2 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Compliance</th>
+                    <th className={`px-3 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Status</th>
+                    <th className={`px-3 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Analysis</th>
+                    <th className={`px-3 font-semibold text-gray-700 ${compactMode ? "py-1.5" : "py-2.5"}`}>Compliance</th>
                     <th className={`px-2 font-semibold text-gray-700 text-right ${compactMode ? "py-1.5" : "py-2.5"}`}>Action</th>
                   </tr>
                 </thead>
@@ -1324,21 +1325,21 @@ export default function AllBids() {
                         <td className={`px-2 text-gray-600 text-xs whitespace-nowrap ${compactMode ? "py-1" : "py-2"}`}>
                           {formatDate(row.end_date || row.deadline || row.last_date)}
                         </td>
-                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
-                          <StatusBadge status={row.status || "Open"} />
+                        <td className={`px-3 ${compactMode ? "py-1" : "py-2"}`}>
+                          <StatusBadge status={row.status || "Open"} soft />
                         </td>
-                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
-                          <StatusBadge status={row.analysis_status || "New"} />
+                        <td className={`px-3 ${compactMode ? "py-1" : "py-2"}`}>
+                          <StatusBadge status={row.analysis_status || "New"} soft />
                         </td>
-                        <td className={`px-2 ${compactMode ? "py-1" : "py-2"}`}>
+                        <td className={`px-3 ${compactMode ? "py-1" : "py-2"}`}>
                           {row.compliance_status ? (
-                            <StatusBadge status={row.compliance_status} />
+                            <StatusBadge status={row.compliance_status} soft />
                           ) : (
                             <span className="text-xs text-gray-400">—</span>
                           )}
                         </td>
                         <td className={`px-2 text-right ${compactMode ? "py-1" : "py-2"}`}>
-                          <div className="flex items-center justify-end gap-1 flex-wrap">
+                          <div className="flex items-center justify-end gap-1 flex-nowrap">
                             <button
                               type="button"
                               onClick={(e) => handleAnalyzeRow(row, e)}
@@ -1351,7 +1352,7 @@ export default function AllBids() {
                               ) : (
                                 <>
                                   <Sparkles className="h-3 w-3 shrink-0" />
-                                  <span className="hidden sm:inline">Analyze</span>
+                                  <span>Analyze</span>
                                 </>
                               )}
                             </button>

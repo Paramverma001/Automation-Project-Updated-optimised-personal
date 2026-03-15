@@ -18,7 +18,7 @@ MODEL = "gpt-4o-mini"
 def _get_client(api_key: str, org_id: str = ""):
     if not api_key:
         return None
-    kwargs = {"api_key": api_key}
+    kwargs = {"api_key": api_key, "timeout": 120.0}  # 2 min for analysis (can take 1-2 min)
     if org_id:
         kwargs["organization"] = org_id
     return OpenAI(**kwargs)

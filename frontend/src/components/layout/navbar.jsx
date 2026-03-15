@@ -9,10 +9,13 @@ import {
   getUnreadCount,
   markNotificationRead,
   markAllNotificationsRead,
+  clearAllNotifications,
 } from "../../services/notificationService";
 import { globalSearch } from "../../services/searchService";
 import { getAvatarUrl } from "../../services/profileService";
 import { playNotificationTone } from "../../utils/notificationSound";
+import { API_BASE_URL, STORAGE_KEYS } from "../../config/constants";
+import { getItem } from "../../utils/safeStorage";
 
 export default function Navbar() {
   const navigate = useNavigate();
@@ -87,15 +90,18 @@ export default function Navbar() {
   }, []);
 
   const connectWs = useCallback(() => {
-    const token = localStorage.getItem("token");
+    const token = getItem(STORAGE_KEYS.TOKEN);
     if (!token) {
       startPolling();
       return;
     }
 
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host;
-    const url = `${proto}//${host}/api/v1/notifications/ws?token=${encodeURIComponent(token)}`;
+    const baseURL = API_BASE_URL || "/api/v1";
+    const fullUrl = baseURL.startsWith("http") ? baseURL : `${window.location.origin}${baseURL}`;
+    const apiUrl = new URL(fullUrl);
+    const proto = apiUrl.protocol === "https:" ? "wss:" : "ws:";
+    const wsPath = `${apiUrl.pathname.replace(/\/$/, "")}/notifications/ws`;
+    const url = `${proto}//${apiUrl.host}${wsPath}?token=${encodeURIComponent(token)}`;
 
     try {
       const ws = new WebSocket(url);
@@ -191,8 +197,9 @@ export default function Navbar() {
   }, [loadNotifs, connectWs, stopPolling]);
 
   const openNotifPanel = () => {
-    setNotifOpen((o) => !o);
-    if (!notifOpen) loadNotifs();
+    const next = !notifOpen;
+    setNotifOpen(next);
+    if (next) { setOrgOpen(false); setProfileOpen(false); loadNotifs(); }
   };
 
   const handleMarkRead = async (id) => {
@@ -210,6 +217,14 @@ export default function Navbar() {
       await markAllNotificationsRead();
       setUnreadCount(0);
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    } catch {}
+  };
+
+  const handleClearAll = async () => {
+    try {
+      await clearAllNotifications();
+      setNotifications([]);
+      setUnreadCount(0);
     } catch {}
   };
 
@@ -252,7 +267,7 @@ export default function Navbar() {
       {toastNotif && (
         <div
           role="alert"
-          className="fixed top-20 right-6 z-50 max-w-sm bg-white rounded-lg shadow-lg border border-gray-200 p-4 flex items-start gap-3 ring-2 ring-primary-500/20 cursor-pointer hover:shadow-xl transition-shadow"
+          className="fixed top-20 right-6 z-[100] max-w-sm bg-white rounded-lg shadow-lg border border-gray-200 p-4 flex items-start gap-3 ring-2 ring-primary-500/20 cursor-pointer hover:shadow-xl transition-shadow"
           onClick={() => {
             setToastNotif(null);
             setNotifOpen(true);
@@ -263,7 +278,12 @@ export default function Navbar() {
             }
           }}
         >
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-100 text-primary-600">
+          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+            toastNotif.type === "success" ? "bg-emerald-100 text-emerald-600" :
+            toastNotif.type === "alert" ? "bg-red-100 text-red-600" :
+            toastNotif.type === "warning" ? "bg-amber-100 text-amber-600" :
+            "bg-primary-100 text-primary-600"
+          }`}>
             <Bell className="h-5 w-5" />
           </div>
           <div className="min-w-0 flex-1">
@@ -283,7 +303,7 @@ export default function Navbar() {
         </div>
       )}
 
-      <header className="h-16 bg-white/90 backdrop-blur-md flex items-center justify-between px-6 border-b border-gray-200 shrink-0 shadow-sm">
+      <header className="relative z-40 h-16 bg-white/90 backdrop-blur-md flex items-center justify-between px-6 border-b border-gray-200 shrink-0 shadow-sm">
         <div className="flex items-center gap-8 min-w-0 flex-1">
           <button
             type="button"
@@ -315,7 +335,7 @@ export default function Navbar() {
               </div>
             </form>
             {searchOpen && (
-              <div className="absolute left-0 right-0 top-full mt-1 bg-white rounded-lg shadow-lg border border-gray-200 py-2 z-30 max-h-[400px] overflow-y-auto">
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white rounded-lg shadow-lg border border-gray-200 py-2 z-50 max-h-[400px] overflow-y-auto">
                 {!searchQuery?.trim() ? (
                   <p className="px-4 py-3 text-sm text-gray-500">Type to search bids, responses, organizations, templates…</p>
                 ) : searchLoading ? (
@@ -372,7 +392,10 @@ export default function Navbar() {
           <div className="relative">
             <button
               type="button"
-              onClick={() => setOrgOpen(!orgOpen)}
+              onClick={() => {
+              setOrgOpen((o) => !o);
+              if (!orgOpen) { setNotifOpen(false); setProfileOpen(false); }
+            }}
               className="flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-100 text-sm font-medium text-gray-700"
             >
               <span className="max-w-[140px] truncate">
@@ -383,11 +406,11 @@ export default function Navbar() {
             {orgOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-10"
+                  className="fixed inset-0 z-40"
                   aria-hidden
                   onClick={() => setOrgOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-1 w-56 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-20">
+                <div className="absolute right-0 top-full mt-1 w-56 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
                   {organisations.length === 0 ? (
                     <p className="px-4 py-3 text-sm text-gray-500">
                       No organizations
@@ -447,22 +470,33 @@ export default function Navbar() {
             {notifOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-10"
+                  className="fixed inset-0 z-40"
                   aria-hidden
                   onClick={() => setNotifOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-1 w-80 max-h-[320px] overflow-hidden bg-white rounded-lg shadow-lg border border-gray-200 z-20 flex flex-col">
-                  <div className="flex items-center justify-between px-4 py-2 border-b border-gray-100">
+                <div className="absolute right-0 top-full mt-1 w-80 max-h-[320px] overflow-hidden bg-white rounded-lg shadow-lg border border-gray-200 z-50 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-gray-100 flex-wrap">
                     <span className="font-medium text-gray-900">Notifications</span>
-                    {unreadCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleMarkAllRead}
-                        className="text-xs text-primary-600 hover:text-primary-700"
-                      >
-                        Mark all read
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllRead}
+                          className="text-xs text-primary-600 hover:text-primary-700"
+                        >
+                          Mark all reviewed
+                        </button>
+                      )}
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAll}
+                          className="text-xs text-gray-500 hover:text-red-600"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <ul className="overflow-y-auto flex-1">
                     {notifications.length === 0 ? (
@@ -470,37 +504,65 @@ export default function Navbar() {
                         No notifications
                       </li>
                     ) : (
-                      notifications.map((n) => (
-                        <li
-                          key={n.id}
-                          className={`px-4 py-3 border-b border-gray-50 last:border-0 ${
-                            !n.read ? "bg-primary-50/50" : ""
-                          }`}
-                        >
-                          <div className="flex justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-medium text-gray-900 truncate">{n.title}</p>
-                              {n.body && (
-                                <p className="text-xs text-gray-600 mt-0.5 line-clamp-2">{n.body}</p>
-                              )}
-                              {n.created_at && (
-                                <p className="text-xs text-gray-400 mt-1">
-                                  {formatDate(n.created_at, { dateTime: true })}
-                                </p>
+                      notifications.map((n) => {
+                        const typeColors = {
+                          info: "bg-blue-500",
+                          success: "bg-emerald-500",
+                          warning: "bg-amber-500",
+                          alert: "bg-red-500",
+                        };
+                        const badgeColor = typeColors[n.type] ?? typeColors.info;
+                        const handleClick = () => {
+                          if (!n.read) handleMarkRead(n.id);
+                          setNotifOpen(false);
+                          if (n.link) {
+                            if (n.link.startsWith("http")) window.open(n.link, "_blank");
+                            else navigate(n.link);
+                          }
+                        };
+                        return (
+                          <li
+                            key={n.id}
+                            onClick={handleClick}
+                            className={`px-4 py-3 border-b border-gray-50 last:border-0 hover:bg-gray-50 transition-colors ${
+                              !n.read ? "bg-primary-50/50" : ""
+                            } ${n.link ? "cursor-pointer" : ""}`}
+                          >
+                            <div className="flex justify-between gap-2">
+                              <div className="min-w-0 flex-1 flex gap-2">
+                                <span
+                                  className={`shrink-0 mt-1.5 h-2 w-2 rounded-full ${badgeColor}`}
+                                  title={n.type}
+                                  aria-hidden
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-medium text-gray-900 truncate">{n.title}</p>
+                                  {n.body && (
+                                    <p className="text-xs text-gray-600 mt-0.5 line-clamp-2">{n.body}</p>
+                                  )}
+                                  {n.created_at && (
+                                    <p className="text-xs text-gray-400 mt-1">
+                                      {formatDate(n.created_at, { dateTime: true })}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              {!n.read && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleMarkRead(n.id);
+                                  }}
+                                  className="shrink-0 text-xs text-primary-600 hover:text-primary-700"
+                                >
+                                  Mark as reviewed
+                                </button>
                               )}
                             </div>
-                            {!n.read && (
-                              <button
-                                type="button"
-                                onClick={() => handleMarkRead(n.id)}
-                                className="shrink-0 text-xs text-primary-600 hover:text-primary-700"
-                              >
-                                Mark read
-                              </button>
-                            )}
-                          </div>
-                        </li>
-                      ))
+                          </li>
+                        );
+                      })
                     )}
                   </ul>
                 </div>
@@ -511,7 +573,10 @@ export default function Navbar() {
           <div className="relative">
             <button
               type="button"
-              onClick={() => setProfileOpen(!profileOpen)}
+              onClick={() => {
+              setProfileOpen((p) => !p);
+              if (!profileOpen) { setOrgOpen(false); setNotifOpen(false); }
+            }}
               className="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-gray-100"
             >
               <img
@@ -531,11 +596,11 @@ export default function Navbar() {
             {profileOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-10"
+                  className="fixed inset-0 z-40"
                   aria-hidden
                   onClick={() => setProfileOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-20">
+                <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
                   <button
                     type="button"
                     onClick={() => {

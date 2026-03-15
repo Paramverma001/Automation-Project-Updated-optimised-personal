@@ -7,7 +7,7 @@ Fresh Playwright session per run = no session expiry.
 
 import asyncio
 import logging
-from typing import List
+from typing import List, Optional
 
 from app.celery_app import celery_app
 from app.services.gem_bidplus_client import fetch_all_bids_paginated
@@ -40,12 +40,13 @@ def _get_crawl_config() -> tuple:
 
 
 @celery_app.task(bind=True, max_retries=3)
-def scrape_gem_scheduled(self):
+def scrape_gem_scheduled(self, user_id: Optional[str] = None):
     """
     Scheduled task (runs every 2 hours).
     1. Full scrape: all ongoing bids (no keyword), skip existing
     2. Keyword scrape: configured keywords, merge and skip duplicates
     Frontend search = MongoDB only. Live fetch adds new data when user searches.
+    If user_id is provided (from crawl-now), that user gets a notification when done.
     """
     try:
         keywords, max_pages, full_pages = _get_crawl_config()
@@ -71,6 +72,20 @@ def scrape_gem_scheduled(self):
                 logger.info(f"Scheduled crawl: keyword={keyword!r}, stored={len(ids)}")
             except Exception as e:
                 logger.warning(f"Scheduled crawl failed for keyword={keyword!r}: {e}")
+
+        # Notify user who triggered crawl-now
+        if user_id:
+            try:
+                from app.services.notification_service import create_notification
+                asyncio.run(create_notification(
+                    user_id=user_id,
+                    title="Crawl completed",
+                    body=f"Scheduled crawl finished. {total_stored} bid(s) stored from keywords: {', '.join(keywords[:5])}{'…' if len(keywords) > 5 else ''}.",
+                    notification_type="success",
+                    link="/bids",
+                ))
+            except Exception as exc:
+                logger.warning(f"Crawl completion notification failed: {exc}")
 
         return {"keywords": keywords, "stored": total_stored}
     except Exception as e:

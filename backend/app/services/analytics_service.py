@@ -64,6 +64,108 @@ async def get_category_insights() -> List[Dict[str, Any]]:
         return []
 
 
+async def get_dashboard_trends() -> Dict[str, Any]:
+    """
+    Time-series data for dashboard stat card charts (last 5 days).
+    Returns: bids_over_time, responses_over_time, due_over_time.
+    Each is a list of { name: index, value: count } for chart rendering.
+    """
+    now = datetime.now(timezone.utc)
+    five_days_ago = now - timedelta(days=5)
+    seven_days_ahead = now + timedelta(days=7)
+
+    def _ensure_tz(dt):
+        if dt and hasattr(dt, "tzinfo") and dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
+
+    result = {
+        "bids_over_time": [],
+        "responses_over_time": [],
+        "due_over_time": [],
+    }
+
+    try:
+        # 1. Bids scraped per day (last 5 days) - cumulative count by end of each day
+        bid_coll = MongoDB.get_collection(Collections.RAW_BIDS)
+        total_before = await bid_coll.count_documents({"scraped_at": {"$lt": five_days_ago}})
+        cursor = bid_coll.aggregate([
+            {"$match": {"scraped_at": {"$gte": five_days_ago, "$lte": now}}},
+            {"$group": {
+                "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$scraped_at"}},
+                "count": {"$sum": 1},
+            }},
+            {"$sort": {"_id": 1}},
+        ])
+        by_day = {d["_id"]: d["count"] async for d in cursor}
+        cum = total_before
+        for i in range(5):
+            d = (five_days_ago + timedelta(days=i)).strftime("%Y-%m-%d")
+            cum += by_day.get(d, 0)
+            result["bids_over_time"].append({"name": str(i), "value": cum})
+    except Exception as e:
+        logger.warning("get_dashboard_trends bids_over_time failed: %s", e)
+        result["bids_over_time"] = [{"name": str(i), "value": 0} for i in range(5)]
+
+    try:
+        # 2. Responses created per day (last 5 days) - cumulative count by end of each day
+        res_coll = MongoDB.get_collection(Collections.RESPONSES)
+        total_before_res = await res_coll.count_documents({"created_at": {"$lt": five_days_ago}})
+        cursor = res_coll.aggregate([
+            {"$match": {"created_at": {"$gte": five_days_ago, "$lte": now}}},
+            {"$group": {
+                "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$created_at"}},
+                "count": {"$sum": 1},
+            }},
+            {"$sort": {"_id": 1}},
+        ])
+        by_day = {d["_id"]: d["count"] async for d in cursor}
+        cum = total_before_res
+        for i in range(5):
+            d = (five_days_ago + timedelta(days=i)).strftime("%Y-%m-%d")
+            cum += by_day.get(d, 0)
+            result["responses_over_time"].append({"name": str(i), "value": cum})
+    except Exception as e:
+        logger.warning("get_dashboard_trends responses_over_time failed: %s", e)
+        result["responses_over_time"] = [{"name": str(i), "value": 0} for i in range(5)]
+
+    try:
+        # 3. Bids due per day (next 5 days)
+        bid_coll = MongoDB.get_collection(Collections.RAW_BIDS)
+        cursor = bid_coll.find({
+            "end_date": {"$exists": True, "$ne": None},
+        }).limit(5000)
+        due_by_day: Dict[str, int] = {}
+        now_date = now.date()
+        async for doc in cursor:
+            ed = doc.get("end_date") or doc.get("deadline") or doc.get("last_date")
+            if not ed:
+                continue
+            try:
+                if hasattr(ed, "date"):
+                    dt = _ensure_tz(ed)
+                    day = dt.date()
+                else:
+                    from dateutil.parser import parse as parse_dt
+                    parsed = parse_dt(str(ed))
+                    day = _ensure_tz(parsed).date() if parsed else None
+                if day is None:
+                    continue
+                if now_date <= day <= (now_date + timedelta(days=5)):
+                    key = day.strftime("%Y-%m-%d")
+                    due_by_day[key] = due_by_day.get(key, 0) + 1
+            except Exception:
+                pass
+        for i in range(5):
+            d = (now.date() + timedelta(days=i)).strftime("%Y-%m-%d")
+            result["due_over_time"].append({"name": str(i), "value": due_by_day.get(d, 0)})
+    except Exception as e:
+        logger.warning("get_dashboard_trends due_over_time failed: %s", e)
+        result["due_over_time"] = [{"name": str(i), "value": 0} for i in range(5)]
+
+    return result
+
+
 async def get_recent_activity(limit: int = 10) -> List[Dict[str, Any]]:
     """Recently scraped/analyzed bids. Returns [] if MongoDB unavailable."""
     limit = max(1, min(limit, 100))

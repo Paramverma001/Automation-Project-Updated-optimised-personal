@@ -6,7 +6,6 @@ import io
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from bson import ObjectId
 
 from app.services.gem_bidplus_client import fetch_gem_raw_debug
 from app.services.bid_service import (
@@ -16,6 +15,7 @@ from app.services.bid_service import (
     update_crawl_config,
     trigger_crawl,
     get_bid_by_id,
+    get_bid_doc,
     set_analysis_reviewed,
     run_analyze_for_bid,
     run_decision_for_bid,
@@ -46,6 +46,7 @@ class SearchResponse(BaseModel):
     fetched: int
     stored: int
     analyzed: int
+    bid_numbers: Optional[List[str]] = None
 
 
 class CrawlConfigRequest(BaseModel):
@@ -64,9 +65,29 @@ async def search_bids(
     """
     try:
         result = await fetch_and_store_bids(keyword=body.keyword, max_pages=body.max_pages)
+        stored = result.get("stored", 0)
+        if stored > 0:
+            keyword = result.get("keyword", body.keyword)
+            bid_numbers = result.get("bid_numbers", [])
+            bid_list = ", ".join(bid_numbers[:10])
+            if len(bid_numbers) > 10:
+                bid_list += f" (+{len(bid_numbers) - 10} more)"
+            body_text = f"Keyword: {keyword}\n{stored} new bid(s) fetched.\nBid numbers: {bid_list or 'N/A'}"
+            await create_notification(
+                user_id=str(current_user.id),
+                title="New bids fetched",
+                body=body_text,
+                notification_type="info",
+                link="/bids",
+            )
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        err_msg = str(e)
+        if "playwright" in err_msg.lower() or "executable" in err_msg.lower():
+            err_msg = "Browser automation not available. Run: playwright install chromium"
+        elif "timeout" in err_msg.lower():
+            err_msg = "GeM request timed out. Try again with a shorter keyword."
+        raise HTTPException(status_code=500, detail=err_msg)
 
 
 @router.get("", response_model=List[Dict[str, Any]])
@@ -111,7 +132,8 @@ async def debug_gem_response(
 @router.post("/crawl-now")
 async def crawl_now_api(current_user: User = Depends(current_active_user)):
     """Trigger scheduled crawl immediately (runs in background)."""
-    task_id = await trigger_crawl()
+    user_id = str(current_user.id) if current_user.id else None
+    task_id = await trigger_crawl(user_id=user_id)
     return {"task_id": task_id, "message": "Crawl started. Check bids in a few minutes."}
 
 
@@ -213,43 +235,63 @@ async def analyze_bid(
     current_user: User = Depends(current_active_user),
 ):
     """Run Analyzer + Compliance agents for this bid. Rate-limited to protect AI billing."""
-    client = request.client.host if request.client else "unknown"
-    if not check_ai_rate_limit(client, "analyze"):
+    import logging
+    log = logging.getLogger(__name__)
+    log.info("Analyze request for bid_id=%s (user=%s)", bid_id[:24] if bid_id else "?", getattr(current_user, "email", "?"))
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_ai_rate_limit(client_ip, "analyze"):
         raise HTTPException(status_code=429, detail="Too many analysis requests. Try again in a minute.")
-    result = await run_analyze_for_bid(bid_id)
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="AI analysis is not configured. Set OPENAI_API_KEY in backend/.env and restart the server.",
+        )
+    try:
+        result = await run_analyze_for_bid(bid_id)
+    except Exception as e:
+        log.exception("Analyze failed for bid %s", bid_id)
+        err_msg = str(e)
+        if "timeout" in err_msg.lower() or "timed out" in err_msg.lower():
+            raise HTTPException(
+                status_code=504,
+                detail="Analysis timed out (takes 1–2 min). Please try again.",
+            )
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {err_msg[:200]}")
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
+    try:
+        user_id = str(current_user.id) if current_user.id else None
+        if user_id:
+            await create_notification(
+                user_id,
+                "Bid analysis completed",
+                f"AI analysis and compliance check completed for bid {bid_id[:8]}…",
+                notification_type="success",
+                link=f"/bids/{bid_id}",
+            )
+    except Exception:
+        pass
     return result
 
 
 @router.get("/{bid_id}/analysis")
 async def get_bid_analysis(bid_id: str, current_user: User = Depends(current_active_user)):
-    """Get AI analysis for bid."""
-    bid = await get_bid_by_id(bid_id)
-    if not bid:
+    """Get AI analysis for bid. Returns empty structure when not yet analyzed."""
+    doc = await get_bid_doc(bid_id)
+    if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    try:
-        doc = await coll.find_one({"_id": ObjectId(bid_id)})
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid bid ID")
-    if not doc or not doc.get("ai_analysis"):
-        raise HTTPException(status_code=404, detail="Analysis not found. Run POST /bids/{id}/analyze first.")
+    if not doc.get("ai_analysis"):
+        return {"key_requirements": [], "summary": "", "message": "Run POST /bids/{id}/analyze first"}
     return doc["ai_analysis"]
 
 
 @router.get("/{bid_id}/requirements")
 async def get_bid_requirements(bid_id: str, current_user: User = Depends(current_active_user)):
     """Get extracted requirements from analysis."""
-    bid = await get_bid_by_id(bid_id)
-    if not bid:
+    doc = await get_bid_doc(bid_id)
+    if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    try:
-        doc = await coll.find_one({"_id": ObjectId(bid_id)})
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid bid ID")
-    if not doc or not doc.get("ai_analysis"):
+    if not doc.get("ai_analysis"):
         return {"key_requirements": [], "message": "Run POST /bids/{id}/analyze first"}
     return {"key_requirements": doc["ai_analysis"].get("key_requirements", [])}
 
@@ -257,15 +299,10 @@ async def get_bid_requirements(bid_id: str, current_user: User = Depends(current
 @router.get("/{bid_id}/compliance-checklist")
 async def get_compliance_checklist(bid_id: str, current_user: User = Depends(current_active_user)):
     """Get compliance status and checklist (per doc)."""
-    bid = await get_bid_by_id(bid_id)
-    if not bid:
+    doc = await get_bid_doc(bid_id)
+    if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    try:
-        doc = await coll.find_one({"_id": ObjectId(bid_id)})
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid bid ID")
-    comp = doc.get("compliance", {}) if doc else {}
+    comp = doc.get("compliance", {}) or {}
     return {
         "status": comp.get("status", "NOT_CHECKED"),
         "eligibility_notes": comp.get("eligibility_notes", []),
@@ -280,12 +317,7 @@ async def export_bid_docx(
 ):
     """Export bid + analysis as DOCX (Phase 3 Writer Agent)."""
     try:
-        coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        try:
-            oid = ObjectId(bid_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid bid ID")
-        doc = await coll.find_one({"_id": oid})
+        doc = await get_bid_doc(bid_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -312,12 +344,7 @@ async def export_bid_pdf(
 ):
     """Export bid + analysis as PDF (Phase 3 Writer Agent)."""
     try:
-        coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        try:
-            oid = ObjectId(bid_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid bid ID")
-        doc = await coll.find_one({"_id": oid})
+        doc = await get_bid_doc(bid_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -376,6 +403,7 @@ async def post_bid_response(
                     "Bid response created",
                     f"Response for bid {bid_id[:8]}… has been created.",
                     notification_type="info",
+                    link=f"/bids/{bid_id}",
                     send_email=False,
                 )
         except Exception:
@@ -402,7 +430,26 @@ async def decide_bid(
     client = request.client.host if request.client else "unknown"
     if not check_ai_rate_limit(client, "decision"):
         raise HTTPException(status_code=429, detail="Too many decision requests. Try again in a minute.")
-    result = await run_decision_for_bid(bid_id)
+    try:
+        result = await run_decision_for_bid(bid_id)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception("Decision failed for bid %s", bid_id)
+        raise HTTPException(status_code=500, detail=f"Decision failed: {str(e)[:200]}")
+    try:
+        user_id = str(current_user.id) if current_user.id else None
+        if user_id:
+            decision = result.get("decision", {})
+            label = decision.get("label", "Unknown")
+            await create_notification(
+                user_id,
+                "Go/No-Go decision ready",
+                f"Decision for bid {bid_id[:8]}…: {label}",
+                notification_type="success",
+                link=f"/bids/{bid_id}",
+            )
+    except Exception:
+        pass
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
@@ -414,11 +461,14 @@ async def get_bid_decision_api(
     current_user: User = Depends(current_active_user),
 ):
     """
-    Get stored Go/No-Go decision for a bid, if any.
+    Get stored Go/No-Go decision for a bid, if any. Returns null decision when not yet evaluated.
     """
+    bid = await get_bid_by_id(bid_id)
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found")
     result = await get_decision_for_bid(bid_id)
     if not result:
-        raise HTTPException(status_code=404, detail="Decision not found")
+        return {"bid_id": bid_id, "decision": None}
     return result
 
 
@@ -429,12 +479,7 @@ async def export_bid_excel(
 ):
     """Export bid compliance sheet as Excel (Phase 4)."""
     try:
-        coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        try:
-            oid = ObjectId(bid_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid bid ID")
-        doc = await coll.find_one({"_id": oid})
+        doc = await get_bid_doc(bid_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -461,12 +506,7 @@ async def export_vendor_pack(
 ):
     """One-click vendor pack: ZIP with Word + Excel (all details). Full automation for vendor."""
     import zipfile
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    try:
-        oid = ObjectId(bid_id)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid bid ID")
-    doc = await coll.find_one({"_id": oid})
+    doc = await get_bid_doc(bid_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
     bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}

@@ -61,7 +61,7 @@ export default function Analytics() {
         const msg = err?.response?.data?.detail
           ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
           : !err?.response
-          ? "Backend not reachable. Is it running on http://127.0.0.1:8000?"
+          ? "Backend not reachable. Ensure the backend is running and VITE_API_BASE_URL is set correctly."
           : "Failed to load analytics";
         setError(msg);
       } finally {

@@ -73,3 +73,16 @@ async def get_search_history(current_user: User = Depends(current_active_user)) 
 
   return history
 
+
+@router.delete("/searches")
+async def clear_search_history(current_user: User = Depends(current_active_user)) -> Dict[str, Any]:
+  """
+  Delete all stored bids from MongoDB. This clears the search history.
+  Use with caution – this permanently removes all fetched bids.
+  """
+  coll = MongoDB.get_collection(Collections.RAW_BIDS)
+  result = await coll.delete_many({})
+  return {
+    "deleted_count": result.deleted_count,
+    "message": f"Cleared {result.deleted_count} bid(s) from history.",
+  }

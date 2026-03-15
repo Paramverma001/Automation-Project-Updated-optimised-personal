@@ -137,12 +137,13 @@ async def send_welcome_email(user_email: str, user_name: Optional[str] = None) -
 
 
 async def send_password_reset_email(user_email: str, reset_token: str, user_name: Optional[str] = None) -> bool:
-    """Send password reset email with reset link. When sender is @eximatic.tech, only sends to @eximatic.tech addresses."""
-    from_domain = (settings.SMTP_FROM or "").strip().lower().split("@")[-1]
-    to_domain = (user_email or "").strip().lower().split("@")[-1]
-    if from_domain == "eximatic.tech" and to_domain != "eximatic.tech":
-        logger.warning(f"Password reset only sent to @eximatic.tech; skipping {user_email}")
-        return False
+    """Send password reset email with reset link. When ALLOWED_EMAIL_DOMAIN is set, only sends to that domain."""
+    allowed = (settings.ALLOWED_EMAIL_DOMAIN or "").strip().lower()
+    if allowed:
+        to_domain = (user_email or "").strip().lower().split("@")[-1]
+        if to_domain != allowed:
+            logger.warning(f"Password reset only sent to @{allowed}; skipping {user_email}")
+            return False
     name = user_name or "User"
     base_url = settings.frontend_base_url
     reset_link = f"{base_url}/reset-password?token={reset_token}"

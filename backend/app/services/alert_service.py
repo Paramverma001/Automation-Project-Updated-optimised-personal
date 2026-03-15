@@ -132,6 +132,7 @@ async def check_and_send_alerts(bids: list, keyword: str) -> None:
                 title=f"New bids matching \"{keyword}\"",
                 body=f"{bid_titles}{suffix}",
                 notification_type="alert",
+                link=f"/bids?q={keyword}",
                 send_email=True,
             )
         except Exception as exc:

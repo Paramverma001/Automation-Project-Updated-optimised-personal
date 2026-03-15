@@ -222,12 +222,19 @@ export const getBidPdfUrlFromApi = async (bidId) => {
 };
 
 /**
- * Create a new bid (admin/testing only)
- * @param {Object} bidData - Bid data
- * @returns {Promise} Created bid
+ * Get crawl config (keywords for scheduled GeM scrape)
  */
-export const createBid = async (bidData) => {
-  const response = await API.post("/bids", bidData);
+export const getCrawlConfig = async () => {
+  const response = await API.get("/bids/crawl-config");
+  return response.data;
+};
+
+/**
+ * Update crawl config (keywords and max_pages for scheduled crawl)
+ * @param {Object} config - { keywords: string[], max_pages: number }
+ */
+export const updateCrawlConfig = async (config) => {
+  const response = await API.put("/bids/crawl-config", config);
   return response.data;
 };
 

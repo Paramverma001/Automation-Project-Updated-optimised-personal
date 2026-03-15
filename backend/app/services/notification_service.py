@@ -132,3 +132,10 @@ async def get_unread_count(user_id: str) -> int:
     """Count unread notifications for user."""
     coll = MongoDB.get_collection(Collections.NOTIFICATIONS)
     return await coll.count_documents({"user_id": str(user_id), "read": False})
+
+
+async def clear_all(user_id: str) -> int:
+    """Delete all notifications for user. Returns count deleted."""
+    coll = MongoDB.get_collection(Collections.NOTIFICATIONS)
+    result = await coll.delete_many({"user_id": str(user_id)})
+    return result.deleted_count

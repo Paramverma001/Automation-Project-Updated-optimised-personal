@@ -24,7 +24,7 @@ export function getApiErrorMessage(err, fallback = "An error occurred") {
   }
 
   if (err.message === "Network Error" || err.code === "ECONNREFUSED") {
-    return "Cannot reach the server. Make sure the FastAPI backend is running (e.g. http://localhost:8000).";
+    return "Cannot reach the server. Ensure the backend is running and VITE_API_BASE_URL is set correctly.";
   }
 
   if (err.code === "ECONNABORTED") {
@@ -44,7 +44,7 @@ export function getApiErrorMessage(err, fallback = "An error occurred") {
       case 403:
         return "Access denied. You don't have permission for this action.";
       case 404:
-        return "This API endpoint is not available (404). Ensure the backend is running (./run-backend.sh) and that you are using the correct URL. Phase 1 backend provides: login, register, users/me, organizations.";
+        return "This API endpoint is not available (404). Ensure the backend is running and the API URL is configured correctly.";
       case 409:
         return err.response.data?.detail || "Conflict. This resource already exists.";
       case 500:

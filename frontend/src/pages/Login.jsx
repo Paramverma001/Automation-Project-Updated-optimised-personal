@@ -5,10 +5,11 @@ import * as organisationService from "../services/organisationService";
 import { getApiErrorMessage } from "../utils/errorHandler";
 import { User, Building2, ArrowLeft, Eye, EyeOff } from "lucide-react";
 
+import { STORAGE_KEYS } from "../config/constants";
+import { getItem, setItem, removeItem } from "../utils/safeStorage";
+
 const LOGIN_AS_USER = "user";
 const LOGIN_AS_ORGANIZATION = "organization";
-const SAVED_EMAIL_KEY = "saved_login_email";
-const SAVE_EMAIL_PREF_KEY = "save_login_email";
 
 export default function Login() {
   const { login, user } = useAuth();
@@ -19,12 +20,12 @@ export default function Login() {
 
   const [loginAs, setLoginAs] = useState(LOGIN_AS_USER);
   const [showOrgRegistration, setShowOrgRegistration] = useState(false);
-  const [email, setEmail] = useState(() => localStorage.getItem(SAVED_EMAIL_KEY) || "");
+  const [email, setEmail] = useState(() => getItem(STORAGE_KEYS.SAVED_EMAIL) || "");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [saveEmail, setSaveEmail] = useState(() => localStorage.getItem(SAVE_EMAIL_PREF_KEY) === "true");
+  const [saveEmail, setSaveEmail] = useState(() => getItem(STORAGE_KEYS.SAVE_EMAIL_PREF) === "true");
 
   const [registering, setRegistering] = useState(false);
   const [orgFormData, setOrgFormData] = useState({
@@ -57,11 +58,11 @@ export default function Login() {
     try {
       await login(email, password);
       if (saveEmail && email) {
-        localStorage.setItem(SAVED_EMAIL_KEY, email);
-        localStorage.setItem(SAVE_EMAIL_PREF_KEY, "true");
+        setItem(STORAGE_KEYS.SAVED_EMAIL, email);
+        setItem(STORAGE_KEYS.SAVE_EMAIL_PREF, "true");
       } else {
-        localStorage.removeItem(SAVED_EMAIL_KEY);
-        localStorage.removeItem(SAVE_EMAIL_PREF_KEY);
+        removeItem(STORAGE_KEYS.SAVED_EMAIL);
+        removeItem(STORAGE_KEYS.SAVE_EMAIL_PREF);
       }
       navigate(from, { replace: true });
     } catch (err) {

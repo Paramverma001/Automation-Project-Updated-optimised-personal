@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { FileText, BarChart2, ChevronDown, ChevronUp, CheckCircle2, Circle, Clock } from "lucide-react";
+import { FileText, BarChart2, ChevronDown, ChevronUp, CheckCircle2, Circle, Clock, RefreshCw } from "lucide-react";
 import {
   PieChart,
   Pie,
@@ -35,54 +35,54 @@ export default function Dashboard() {
   const [topBids, setTopBids] = useState([]);
   const [winLoss, setWinLoss] = useState(null);
   const [expandedChart, setExpandedChart] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadDashboard = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
+    else setRefreshing(true);
+    setError("");
+    try {
+      const [dashResult, bidsResult, topResult, winLossResult] = await Promise.allSettled([
+        getDashboard(),
+        getBids({ limit: 50 }),
+        getTopRecommendedBids({ limit: 3, days: 7 }),
+        getWinLossSummary().catch(() => null),
+      ]);
+      if (dashResult.status === "fulfilled") {
+        setDashboardData(dashResult.value);
+      }
+      if (bidsResult.status === "fulfilled") {
+        setBids(Array.isArray(bidsResult.value) ? bidsResult.value : []);
+      }
+      if (topResult.status === "fulfilled") {
+        setTopBids(Array.isArray(topResult.value) ? topResult.value : []);
+      }
+      if (winLossResult.status === "fulfilled" && winLossResult.value) {
+        setWinLoss(winLossResult.value);
+      }
+      const err1 = dashResult.status === "rejected" ? dashResult.reason : null;
+      const err2 = bidsResult.status === "rejected" ? bidsResult.reason : null;
+      const err = err1 || err2;
+      if (err) {
+        const msg = err?.response?.data?.detail
+          ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
+          : err?.message?.includes("Network") || !err?.response
+          ? "Backend not reachable. Ensure the backend is running and VITE_API_BASE_URL is set correctly."
+          : "Failed to load dashboard";
+        setError(msg);
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.detail || (!err?.response ? "Backend not reachable. Ensure the backend is running." : "Failed to load dashboard");
+      setError(msg);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      setError("");
-      try {
-        const [dashResult, bidsResult, topResult, winLossResult] = await Promise.allSettled([
-          getDashboard(),
-          getBids({ limit: 50 }),
-          getTopRecommendedBids({ limit: 3, days: 7 }),
-          getWinLossSummary().catch(() => null),
-        ]);
-        if (cancelled) return;
-        if (dashResult.status === "fulfilled") {
-          setDashboardData(dashResult.value);
-        }
-        if (bidsResult.status === "fulfilled") {
-          setBids(Array.isArray(bidsResult.value) ? bidsResult.value : []);
-        }
-        if (topResult.status === "fulfilled") {
-          setTopBids(Array.isArray(topResult.value) ? topResult.value : []);
-        }
-        if (winLossResult.status === "fulfilled" && winLossResult.value) {
-          setWinLoss(winLossResult.value);
-        }
-        const err1 = dashResult.status === "rejected" ? dashResult.reason : null;
-        const err2 = bidsResult.status === "rejected" ? bidsResult.reason : null;
-        const err = err1 || err2;
-        if (err) {
-          const msg = err?.response?.data?.detail
-            ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
-            : err?.message?.includes("Network") || !err?.response
-            ? "Backend not reachable. Is it running on http://127.0.0.1:8000?"
-            : "Failed to load dashboard";
-          setError(msg);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        const msg = err?.response?.data?.detail || (!err?.response ? "Backend not reachable. Is it running?" : "Failed to load dashboard");
-        setError(msg);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    load();
-    return () => { cancelled = true; };
-  }, []);
+    loadDashboard();
+  }, [loadDashboard]);
 
   const stats = dashboardData?.statistics || {};
   const recentActivity = dashboardData?.recent_activity || [];
@@ -239,7 +239,7 @@ export default function Dashboard() {
           </p>
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={() => loadDashboard(true)}
             className="px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600"
           >
             Retry
@@ -251,9 +251,21 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
-      <div className="pb-2">
-        <h1 className="text-[32px] font-bold text-[#212121]">Dashboard</h1>
-        <p className="text-[#616161] text-sm mt-1">Overview of bids, analysis, and activity</p>
+      <div className="pb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-[32px] font-bold text-[#212121]">Dashboard</h1>
+          <p className="text-[#616161] text-sm mt-1">Overview of bids, analysis, and activity — live data from your platform</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadDashboard(false)}
+          disabled={refreshing || loading}
+          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-300 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+          title="Refresh dashboard with latest data"
+        >
+          <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+          {refreshing ? "Refreshing..." : "Refresh"}
+        </button>
       </div>
       <HelpTip message="Use the Quick Stats to track bids and responses. Click on any bid to view details or run AI analysis." id="dashboard-tip" />
 
@@ -527,7 +539,7 @@ export default function Dashboard() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => navigate("/bids")}
+                        onClick={() => navigate(item.bid_id ? `/bids/${item.bid_id}` : "/bids")}
                         className="text-xs font-medium text-primary-600 hover:text-primary-700 shrink-0"
                       >
                         View

@@ -483,7 +483,7 @@ export default function Responses() {
                   {renderStepContent()}
                 </div>
                 <div className="xl:col-span-1">
-                  <Card className="p-4 sticky top-4">
+                  <Card className="p-4 xl:sticky xl:top-20">
                     <h3 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
                       <Sparkles className="h-4 w-4 text-amber-500" /> AI Suggestions
                     </h3>
@@ -540,8 +540,8 @@ export default function Responses() {
 
       {addQuoteOpen && (
         <>
-          <div className="fixed inset-0 bg-black/30 z-20" aria-hidden onClick={() => setAddQuoteOpen(false)} />
-          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-xl shadow-xl z-30 p-6">
+          <div className="fixed inset-0 bg-black/30 z-[60]" aria-hidden onClick={() => setAddQuoteOpen(false)} />
+          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white rounded-xl shadow-xl z-[70] p-6">
             <h3 className="font-semibold text-gray-900 mb-4">Add vendor quote</h3>
             <form onSubmit={handleAddQuote} className="space-y-3">
               <div>

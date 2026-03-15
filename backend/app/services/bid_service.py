@@ -96,7 +96,10 @@ async def fetch_and_store_bids(keyword: str = "", max_pages: int = 3) -> Dict[st
     Fetch bids from GeM, store in MongoDB, optionally run analyzer.
     Returns summary.
     """
+    logger.info("Fetching bids from GeM (keyword=%r, max_pages=%d)", keyword, max_pages)
     bids = await asyncio.to_thread(run_scraper_agent, keyword, max_pages)
+    if not bids:
+        logger.warning("GeM scraper returned 0 bids for keyword=%r", keyword)
     inserted_ids = await store_raw_bids(bids, keyword=keyword, download_pdfs=True)
     stored = len(inserted_ids)
 
@@ -112,12 +115,14 @@ async def fetch_and_store_bids(keyword: str = "", max_pages: int = 3) -> Dict[st
     except Exception as e:
         logger.debug("Vector indexing skipped: %s", e)
 
+    bid_numbers = [_bid_unique_id(b) for b in bids if _bid_unique_id(b)]
     analyzed = 0
     return {
         "keyword": keyword,
         "fetched": len(bids),
         "stored": stored,
         "analyzed": analyzed,
+        "bid_numbers": bid_numbers[:20],
     }
 
 
@@ -174,14 +179,13 @@ def _normalize_bid(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 async def set_analysis_reviewed(bid_id: str) -> bool:
     """Mark bid's analysis as reviewed — updates compliance.status and sets timestamp."""
-    try:
-        oid = ObjectId(bid_id)
-    except Exception:
+    doc = await _get_bid_doc(bid_id)
+    if not doc:
         return False
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     now = datetime.now(timezone.utc)
     result = await coll.update_one(
-        {"_id": oid},
+        {"_id": doc["_id"]},
         {"$set": {
             "analysis_reviewed_at": now,
             "compliance.status": "REVIEWED",
@@ -232,25 +236,26 @@ async def update_crawl_config(keywords: List[str], max_pages: int = 3) -> None:
     )
 
 
-async def trigger_crawl() -> Optional[str]:
-    """Trigger scheduled crawl task now. Returns Celery task_id or None if Celery unavailable."""
+async def trigger_crawl(user_id: Optional[str] = None) -> Optional[str]:
+    """Trigger scheduled crawl task now. Returns Celery task_id or None if Celery unavailable.
+    If user_id is provided (e.g. from crawl-now), that user gets a notification when crawl completes."""
     try:
         from app.tasks.scrape_tasks import scrape_gem_scheduled
-        result = scrape_gem_scheduled.delay()
+        result = scrape_gem_scheduled.delay(user_id)
         return str(result.id)
     except Exception as e:
         logger.warning(f"Could not trigger Celery crawl: {e}")
         return None
 
 
+async def get_bid_doc(bid_id: str) -> Optional[Dict[str, Any]]:
+    """Get raw bid document by MongoDB _id or GeM bid_id. For internal/API use."""
+    return await _get_bid_doc(bid_id)
+
+
 async def get_bid_by_id(bid_id: str) -> Optional[Dict[str, Any]]:
-    """Get single bid by MongoDB _id."""
-    try:
-        oid = ObjectId(bid_id)
-    except Exception:
-        return None
-    coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    doc = await coll.find_one({"_id": oid})
+    """Get single bid by MongoDB _id or GeM bid_id."""
+    doc = await _get_bid_doc(bid_id)
     if not doc:
         return None
     return _normalize_bid(doc)
@@ -282,12 +287,26 @@ async def run_analyze_for_bid(bid_id: str) -> Dict[str, Any]:
 
 
 async def _get_bid_doc(bid_id: str) -> Optional[Dict[str, Any]]:
-    try:
-        oid = ObjectId(bid_id)
-    except Exception:
+    """Fetch raw bid doc by MongoDB _id or GeM bid_id."""
+    if not bid_id or not str(bid_id).strip():
         return None
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    return await coll.find_one({"_id": oid})
+    # Try MongoDB ObjectId first (24-char hex)
+    try:
+        if len(bid_id) == 24 and all(c in "0123456789abcdefABCDEF" for c in bid_id):
+            oid = ObjectId(bid_id)
+            doc = await coll.find_one({"_id": oid})
+            if doc:
+                return doc
+    except Exception:
+        pass
+    # Fallback: lookup by GeM bid_id / id / tender_id
+    doc = await coll.find_one({"$or": [
+        {"bid_id": bid_id},
+        {"id": bid_id},
+        {"tender_id": bid_id},
+    ]})
+    return doc
 
 
 async def run_decision_for_bid(bid_id: str) -> Dict[str, Any]:

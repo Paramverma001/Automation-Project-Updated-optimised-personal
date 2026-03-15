@@ -25,6 +25,11 @@ export const markAllNotificationsRead = async () => {
   return response.data;
 };
 
+export const clearAllNotifications = async () => {
+  const response = await API.delete("/notifications");
+  return response.data;
+};
+
 export const getPreferences = async () => {
   const response = await API.get("/notifications/preferences");
   return response.data;

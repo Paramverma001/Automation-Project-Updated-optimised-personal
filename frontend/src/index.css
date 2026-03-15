@@ -28,6 +28,15 @@
   --gray-900: #212121;
 }
 
+/* ====== Z-Index Scale (prevents overlapping) ====== */
+:root {
+  --z-dropdown-overlay: 40;
+  --z-dropdown: 50;
+  --z-modal-overlay: 60;
+  --z-modal: 70;
+  --z-toast: 100;
+}
+
 /* ====== Global Reset ====== */
 html, body, #root {
   height: 100%;

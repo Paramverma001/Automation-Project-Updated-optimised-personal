@@ -2,10 +2,8 @@ import { useState } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../store/AuthContext";
 import { getApiErrorMessage } from "../utils/errorHandler";
-
-const SAVED_REGISTER_EMAIL_KEY = "saved_register_email";
-const SAVED_REGISTER_NAME_KEY = "saved_register_name";
-const SAVE_REGISTER_PREF_KEY = "save_register_details";
+import { STORAGE_KEYS } from "../config/constants";
+import { getItem, setItem, removeItem } from "../utils/safeStorage";
 
 export default function Register() {
   const { register } = useAuth();
@@ -14,12 +12,12 @@ export default function Register() {
 
   const from = location.state?.from?.pathname || "/dashboard";
 
-  const [email, setEmail] = useState(() => localStorage.getItem(SAVED_REGISTER_EMAIL_KEY) || "");
+  const [email, setEmail] = useState(() => getItem(STORAGE_KEYS.SAVED_REGISTER_EMAIL) || "");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState(() => localStorage.getItem(SAVED_REGISTER_NAME_KEY) || "");
+  const [fullName, setFullName] = useState(() => getItem(STORAGE_KEYS.SAVED_REGISTER_NAME) || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [saveDetails, setSaveDetails] = useState(() => localStorage.getItem(SAVE_REGISTER_PREF_KEY) === "true");
+  const [saveDetails, setSaveDetails] = useState(() => getItem(STORAGE_KEYS.SAVE_REGISTER_PREF) === "true");
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -35,13 +33,13 @@ export default function Register() {
     try {
       await register(email, password, fullName || undefined);
       if (saveDetails) {
-        localStorage.setItem(SAVED_REGISTER_EMAIL_KEY, email);
-        localStorage.setItem(SAVED_REGISTER_NAME_KEY, fullName || "");
-        localStorage.setItem(SAVE_REGISTER_PREF_KEY, "true");
+        setItem(STORAGE_KEYS.SAVED_REGISTER_EMAIL, email);
+        setItem(STORAGE_KEYS.SAVED_REGISTER_NAME, fullName || "");
+        setItem(STORAGE_KEYS.SAVE_REGISTER_PREF, "true");
       } else {
-        localStorage.removeItem(SAVED_REGISTER_EMAIL_KEY);
-        localStorage.removeItem(SAVED_REGISTER_NAME_KEY);
-        localStorage.removeItem(SAVE_REGISTER_PREF_KEY);
+        removeItem(STORAGE_KEYS.SAVED_REGISTER_EMAIL);
+        removeItem(STORAGE_KEYS.SAVED_REGISTER_NAME);
+        removeItem(STORAGE_KEYS.SAVE_REGISTER_PREF);
       }
       navigate(from, { replace: true });
     } catch (err) {

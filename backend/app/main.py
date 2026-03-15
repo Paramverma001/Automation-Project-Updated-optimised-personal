@@ -1,5 +1,15 @@
 import os
 import logging
+from pathlib import Path
+
+# Load .env before any app imports so OPENAI_API_KEY etc. are available
+try:
+    from dotenv import load_dotenv
+    _env_path = Path(__file__).resolve().parent.parent / ".env"
+    load_dotenv(_env_path)
+except Exception:
+    pass
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,6 +31,20 @@ async def lifespan(app: FastAPI):
     await init_db()
     if os.environ.get("TESTING") != "1":
         logger.info("MySQL database initialized")
+        try:
+            from sqlalchemy import text
+            from app.database import async_session_maker
+            async with async_session_maker() as session:
+                await session.execute(text(
+                    "ALTER TABLE user_profiles ADD COLUMN last_edited_at DATETIME NULL"
+                ))
+                await session.commit()
+        except Exception as e:
+            err = str(e).lower()
+            if "duplicate column" in err or "already exists" in err:
+                pass
+            else:
+                logger.warning("Profile migration (last_edited_at): %s", e)
         MongoDB.connect()
         logger.info("MongoDB connected")
         try:
@@ -36,6 +60,10 @@ async def lifespan(app: FastAPI):
         logger.info(f"Server ready at http://{settings.HOST}:{settings.PORT}")
         logger.info(f"API Documentation: http://{settings.HOST}:{settings.PORT}/docs")
         logger.info(f"ReDoc: http://{settings.HOST}:{settings.PORT}/redoc")
+        if settings.OPENAI_API_KEY:
+            logger.info("OpenAI API key loaded (AI analysis enabled)")
+        else:
+            logger.warning("OPENAI_API_KEY not set - AI analysis will be disabled")
 
     yield
 
@@ -75,12 +103,50 @@ app = FastAPI(
     debug=settings.DEBUG,
 )
 
+_cors_origins = settings.cors_origins_list
+if not _cors_origins:
+    _cors_origins = [
+        "http://localhost:5173", "http://localhost:5174", "http://localhost:5175",
+        "http://127.0.0.1:5173", "http://127.0.0.1:5174", "http://127.0.0.1:5175",
+    ]
+    if not settings.DEBUG and settings.ENVIRONMENT == "production":
+        logger.warning(
+            "CORS_ORIGINS is empty in production. Set CORS_ORIGINS in .env to your frontend URL (e.g. https://app.example.com) or API requests will be blocked."
+        )
+
+
+def _cors_allow_origin(origin: str) -> str | None:
+    """Return origin if allowed, else None."""
+    if not origin:
+        return None
+    o = origin.strip().rstrip("/")
+    for allowed in _cors_origins:
+        if allowed.rstrip("/") == o:
+            return origin
+    return None
+
+
+async def _ensure_cors_on_response(request, call_next):
+    """Ensure CORS headers on every response (including 500)."""
+    response = await call_next(request)
+    origin = request.headers.get("origin")
+    allowed = _cors_allow_origin(origin) if origin else None
+    if allowed and "Access-Control-Allow-Origin" not in response.headers:
+        response.headers["Access-Control-Allow-Origin"] = allowed
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Expose-Headers"] = "*"
+    return response
+
+
+from starlette.middleware.base import BaseHTTPMiddleware
+app.add_middleware(BaseHTTPMiddleware, dispatch=_ensure_cors_on_response)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
 
 
@@ -155,6 +221,9 @@ async def health_detailed():
     else:
         result["services"]["s3"] = "not configured (using local storage)"
 
+    # OpenAI (for AI analysis)
+    result["services"]["openai"] = "configured" if settings.OPENAI_API_KEY else "not configured (set OPENAI_API_KEY in .env)"
+
     return result
 
 
@@ -171,24 +240,25 @@ async def not_found_handler(request, exc):
     )
 
 
-@app.exception_handler(500)
+@app.exception_handler(Exception)
 async def internal_error_handler(request, exc):
-    """Return 500 JSON with error details in debug mode."""
+    """Return 500 JSON for unhandled exceptions. Let HTTPException pass through."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    if isinstance(exc, StarletteHTTPException):
+        raise exc
     import traceback
     error_detail = str(exc)
-    if app.debug:
+    if getattr(app, "debug", False):
         error_detail = traceback.format_exc()
-    
-    logger.error(f"500 Error on {request.url.path}: {error_detail}", exc_info=True)
-    
+    logger.error("Error on %s: %s", request.url.path, error_detail, exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "success": False,
             "message": "Internal server error",
-            "detail": error_detail if app.debug else "Check server logs for details",
+            "detail": error_detail if getattr(app, "debug", False) else "Check server logs",
             "data": None,
-        }
+        },
     )
 
 
