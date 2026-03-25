@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from app.api.v1.auth import current_active_user
+from app.api.deps.organization import get_active_organization_id
 from app.models.user import User
 from app.database import MongoDB, Collections
 from app.agents.writer_agent import generate_bids_summary_excel
@@ -29,14 +30,21 @@ async def download_summary_report(
     limit: max bids to include (default 100)
     """
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
-    q = {}
+    q: dict = {"organization_ids": active_org_id}
     if keyword and keyword.strip():
         safe_kw = re.escape(keyword.strip())
-        q["$or"] = [
-            {"keyword_searched": {"$regex": safe_kw, "$options": "i"}},
-            {"title": {"$regex": safe_kw, "$options": "i"}},
-            {"bid_title": {"$regex": safe_kw, "$options": "i"}},
-        ]
+        q = {
+            "$and": [
+                {"organization_ids": active_org_id},
+                {
+                    "$or": [
+                        {"keyword_searched": {"$regex": safe_kw, "$options": "i"}},
+                        {"title": {"$regex": safe_kw, "$options": "i"}},
+                        {"bid_title": {"$regex": safe_kw, "$options": "i"}},
+                    ]
+                },
+            ]
+        }
     cursor = coll.find(q).sort("scraped_at", -1).limit(limit)
     bids = []
     async for doc in cursor:

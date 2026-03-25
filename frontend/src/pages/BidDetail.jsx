@@ -2,12 +2,13 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { BidDetailContent } from "./AllBids";
 import { getBidById } from "../services/bidService";
-import { useResponses } from "../store/ResponseContext";
+import { PageSkeleton } from "../components/ui/PageSkeleton";
+import ApplyWithTenderDocumentsModal from "../components/tender/ApplyWithTenderDocumentsModal";
 
 export default function BidDetail() {
   const { bidId } = useParams();
   const navigate = useNavigate();
-  const { createResponse } = useResponses();
+  const [applyOpen, setApplyOpen] = useState(false);
   const [bid, setBid] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -44,19 +45,13 @@ export default function BidDetail() {
     navigate("/bids");
   };
 
-  const handleCreateResponse = async (id) => {
-    try {
-      await createResponse(id, {});
-      navigate("/responses");
-    } catch (err) {
-      alert(err?.message || "Failed to create response");
-    }
-  };
+  const bidTitle = bid?.title || bid?.bid_title || bid?.bid_number || "";
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-gray-500">Loading bid…</div>
+      <div className="max-w-4xl mx-auto py-4">
+        <p className="text-sm text-gray-500 mb-3">Loading bid…</p>
+        <PageSkeleton rows={6} />
       </div>
     );
   }
@@ -82,7 +77,14 @@ export default function BidDetail() {
       <BidDetailContent
         bid={bid}
         onClose={handleClose}
-        onCreateResponse={handleCreateResponse}
+        onStartTenderApply={() => setApplyOpen(true)}
+      />
+      <ApplyWithTenderDocumentsModal
+        open={applyOpen}
+        bidId={bidId}
+        bidTitle={bidTitle}
+        onClose={() => setApplyOpen(false)}
+        onSuccess={() => navigate("/responses")}
       />
     </div>
   );

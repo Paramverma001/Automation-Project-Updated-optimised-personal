@@ -65,6 +65,33 @@ class Settings(BaseSettings):
     QDRANT_PORT: int = 6333
     GEM_BIDPLUS_URL: str = "https://bidplus.gem.gov.in"
     ALLOWED_EMAIL_DOMAIN: str = ""  # e.g. eximatic.tech - restrict password reset; empty = allow all
+    DASHBOARD_CACHE_TTL_SECONDS: int = 60  # Redis cache for GET /analytics/dashboard; 0 disables
+    # GeM fetch performance (bid list + PDFs during store_raw_bids)
+    GEM_FETCH_DOWNLOAD_PDFS: bool = True  # False = metadata only; fastest fetch (analyze still needs PDF path)
+    GEM_FETCH_PDF_CONCURRENCY: int = 5  # Parallel PDF download+enrich per fetch batch (1–12)
+    GEM_VECTOR_INDEX_CONCURRENCY: int = 3  # Parallel Qdrant upserts after fetch
+    GEM_SCRAPER_COOKIE_WAIT_SEC: float = 2.0  # Sleep after GeM page load before reading cookies (Playwright)
+    # Bid PDF: discover/follow linked annexures (URLs in PDF body + link annotations)
+    GEM_PDF_MAX_LINKED_DOCS: int = 60  # Max linked files to fetch per bid PDF (1–120)
+    GEM_PDF_MAX_LINKED_TEXT_TOTAL: int = 450000  # Max chars merged into linked_document_text for AI/DB
+    GEM_PDF_LINK_FETCH_CONCURRENCY: int = 8  # Parallel HTTP fetches while processing one bid PDF
+    GEM_PDF_PER_LINK_SNIPPET_CHARS: int = 90000  # Stored text cap per linked file (snippet for UI + agents)
+    # Outbound HTTPS (httpx: GeM, PDF download, linked documents). False = skip verify (dev / self-signed chain)
+    HTTP_CLIENT_VERIFY_SSL: bool = True
+    HTTP_CLIENT_CA_BUNDLE: str = ""  # Optional path to PEM file (corporate CA)
+
+    # --- Marketplace / retail price comparison (optional; bid + analytics pricing tab) ---
+    # SerpAPI: Google Shopping aggregates many merchants (Amazon.in, Flipkart, IndiaMART, etc.)
+    SERPAPI_API_KEY: str = ""
+    SERPAPI_LOCATION: str = "India"
+    # Rainforest: Amazon.in search only (supplement if SerpAPI unset or thin Amazon data)
+    RAINFOREST_API_KEY: str = ""
+    # POST JSON { "query", "gem_price" } → JSON { "sources": [ { "source", "avg_price", "bid_count?", "note?" } ] }
+    MARKET_PRICE_WEBHOOK_URL: str = ""
+    MARKET_PRICE_WEBHOOK_SECRET: str = ""  # Sent as X-Webhook-Secret when non-empty
+    MARKET_PRICE_FETCH_TIMEOUT_SEC: float = 18.0
+    # When no bid/reference amount and no live shopping results, use this INR anchor so charts show relative retail estimates (0 = off).
+    MARKET_PRICE_ILLUSTRATIVE_INR: float = 100_000.0
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE) if _ENV_FILE.exists() else ".env",

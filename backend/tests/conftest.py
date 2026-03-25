@@ -29,7 +29,7 @@ def client():
 
 @pytest.fixture
 def auth_headers(client):
-    """Register a user (if not already), login, and return headers with Bearer token."""
+    """Register a user (if not already), login, and return API headers (Bearer only)."""
     email = "testuser@example.com"
     password = "TestPassword123!"
     r = client.post(
@@ -47,6 +47,15 @@ def auth_headers(client):
     assert r.status_code == 200, r.text
     token = r.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def org_id(client, auth_headers):
+    """Workspace id used by the API when the user has no default org (personal sandbox)."""
+    r = client.get("/api/v1/users/me", headers=auth_headers)
+    assert r.status_code == 200, r.text
+    uid = r.json().get("id")
+    return f"personal:{uid}" if uid else None
 
 
 class MockAsyncCursor:
@@ -82,6 +91,32 @@ class MockAsyncCursor:
         return doc
 
 
+def _mongo_match_docs(docs, q):
+    """Narrow filter for tests: _id, organization_ids, $and, top-level keys."""
+    if not q:
+        return list(docs)
+    out = list(docs)
+    if "_id" in q:
+        want = q["_id"]
+        out = [d for d in out if d.get("_id") == want]
+    if "organization_ids" in q:
+        oid = q["organization_ids"]
+        out = [d for d in out if oid in (d.get("organization_ids") or [])]
+    if "organization_id" in q:
+        oid = q["organization_id"]
+        out = [d for d in out if str(d.get("organization_id")) == str(oid)]
+    if "$or" in q and isinstance(q["$or"], list):
+        matched = []
+        for d in out:
+            if any(_mongo_match_docs([d], sub) for sub in q["$or"] if isinstance(sub, dict)):
+                matched.append(d)
+        out = matched
+    if "$and" in q:
+        for part in q["$and"]:
+            out = _mongo_match_docs(out, part)
+    return out
+
+
 class MockAsyncCollection:
     """Minimal mock of a Motor collection with async methods."""
 
@@ -89,14 +124,18 @@ class MockAsyncCollection:
         self._docs = list(docs or [])
 
     async def count_documents(self, filter_dict=None):
-        return len(self._docs)
+        if not filter_dict:
+            return len(self._docs)
+        return len(_mongo_match_docs(self._docs, filter_dict))
 
     def find(self, filter_dict=None, *args, **kwargs):
-        return MockAsyncCursor(self._docs)
+        matched = _mongo_match_docs(self._docs, filter_dict or {})
+        return MockAsyncCursor(matched)
 
     async def find_one(self, filter_dict=None, *args, **kwargs):
-        if self._docs:
-            return self._docs[0]
+        matched = _mongo_match_docs(self._docs, filter_dict or {})
+        if matched:
+            return matched[0]
         return None
 
     async def find_one_and_update(self, filter_dict=None, update=None, **kwargs):
@@ -127,7 +166,19 @@ class MockAsyncCollection:
         return mock_result
 
     def aggregate(self, pipeline):
-        return MockAsyncCursor(self._docs)
+        docs = list(self._docs)
+        for stage in pipeline or []:
+            if not isinstance(stage, dict):
+                continue
+            if "$match" in stage:
+                docs = _mongo_match_docs(docs, stage["$match"])
+            elif "$sort" in stage:
+                key = next(iter(stage["$sort"]), "scraped_at")
+                rev = stage["$sort"].get(key, -1) < 0
+                docs = sorted(docs, key=lambda d: d.get(key) or 0, reverse=rev)
+            elif "$limit" in stage:
+                docs = docs[: int(stage["$limit"])]
+        return MockAsyncCursor(docs)
 
 
 @pytest.fixture

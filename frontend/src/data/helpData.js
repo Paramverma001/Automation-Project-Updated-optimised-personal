@@ -38,6 +38,55 @@ export const HELP_LINKS = [
   },
 ];
 
+/**
+ * In-app destinations for common workflows (tender vault, org, responses).
+ * Shown on the Help page under “Quick links”.
+ */
+export const HELP_APP_LINKS = [
+  {
+    id: "tender-documents",
+    title: "Tender documents",
+    description: "Upload GST, PAN, registrations, and other files by category before you apply to a bid.",
+    path: "/tender-documents",
+    icon: "FolderOpen",
+  },
+  {
+    id: "all-bids",
+    title: "All Bids",
+    description: "Fetch tenders from GeM, run analysis, and open a bid to start your response.",
+    path: "/bids",
+    icon: "FileText",
+  },
+  {
+    id: "responses",
+    title: "Responses",
+    description: "Complete compliance, quotes, generated documents, and tender attachments for each response.",
+    path: "/responses",
+    icon: "Send",
+  },
+  {
+    id: "organization",
+    title: "Organizations",
+    description: "Create or switch workspace; bids and vault files are scoped to the active organization.",
+    path: "/organization",
+    icon: "Building2",
+  },
+  {
+    id: "settings",
+    title: "Settings",
+    description: "Default organization, notifications, keywords, and preferences for lists and drafts.",
+    path: "/settings",
+    icon: "Settings",
+  },
+  {
+    id: "profile",
+    title: "Profile",
+    description: "Your account details; use the profile menu to open Tender documents quickly.",
+    path: "/profile",
+    icon: "User",
+  },
+];
+
 export const FAQS = [
   {
     id: "what-is-gem",
@@ -57,7 +106,37 @@ export const FAQS = [
   {
     id: "how-to-create-response",
     question: "How do I create a response to a bid?",
-    answer: "Open a bid (click View), then click 'Create Response' or use the Submit step in the Bid Workspace. You'll be taken to the Responses page where you complete Compliance, Technical, Financial, and Documents steps. Add vendor quotes, run compliance check, and generate documents before submission.",
+    answer: "Open a bid (View), then click Start response (or use the Bid Workspace Submit / Quotes steps). A dialog opens: select one or more files from your Tender documents vault. The platform creates the response and attaches copies of those files. You are then taken to Responses to complete compliance, vendor quotes, and generated documents. You cannot skip the vault step for this apply flow—upload documents under Profile → Tender documents (or /tender-documents) first.",
+  },
+  {
+    id: "what-is-tender-vault",
+    question: "What is the Tender documents vault?",
+    answer: "It is your private library of application files (GST certificate, PAN, company registration, MSME, bank proof, financials, DSC, technical brochures, etc.), stored per user and per active organization. Files are categorized when you upload them from your device. They are saved in the database with metadata and on server storage. When you apply to a bid, you pick from this vault only—attachments are copied onto the response record as tender application attachments.",
+  },
+  {
+    id: "how-to-upload-tender-documents",
+    question: "How do I upload tender documents?",
+    answer: "Go to Profile → Tender documents, or open Help → Quick links → Tender documents. Choose a category that matches the file type, add optional notes (e.g. financial year), then Choose file from your computer. Supported types typically include PDF, images, Word, and Excel up to the server limit. Your list is grouped by category; you can download or remove files from the vault.",
+  },
+  {
+    id: "why-vault-only-for-apply",
+    question: "Why do I have to pick documents from the vault when I apply?",
+    answer: "So every application uses a consistent, auditable set of files: nothing is uploaded ad hoc on the bid page. That keeps categories clear, avoids duplicate scattered uploads, and ties attachments to the same documents you maintain for all tenders.",
+  },
+  {
+    id: "what-are-tender-attachments-on-response",
+    question: "What are “Tender application attachments” on a response?",
+    answer: "When you apply, the platform copies the selected vault files into a response-specific store and lists them on the Responses page. You can download those copies there. They are separate from generated documents (technical bid DOCX, compliance Excel), which you create later in the workflow.",
+  },
+  {
+    id: "organization-workspace-scoping",
+    question: "How does my organization affect bids and tender documents?",
+    answer: "The active organization (navbar or Settings default) scopes what you see: stored bids, bid responses, and your tender document vault are tied to that workspace. Switching organization switches context. If you use a personal workspace, data is kept under your user scope. Team features use the shared organization id sent with API requests.",
+  },
+  {
+    id: "tender-checklist-vs-upload",
+    question: "What is the checklist on the Tender documents page?",
+    answer: "It is an indicative list of document types commonly asked for on Indian government e-tenders (GeM / CPPP style)—for example GST, PAN, registration, financials, DSC, OEM authorization, EMD. It is guidance only, not legal advice; always read the specific bid document for exact requirements.",
   },
   {
     id: "what-is-compliance-check",
@@ -82,7 +161,7 @@ export const FAQS = [
   {
     id: "what-if-analysis-fails",
     question: "What if AI analysis fails?",
-    answer: "Ensure the bid has a PDF or extracted text. Analysis may fail for large documents or unsupported formats. Try again or contact support. You can still create a response manually without analysis.",
+    answer: "Ensure the bid has a PDF or extracted text. Analysis may fail for large documents or unsupported formats. Try again or contact support. You can still start a response from the bid view once your tender vault has the documents you need; analysis helps but is not required to open the apply dialog.",
   },
   {
     id: "how-to-track-win-loss",
@@ -126,7 +205,7 @@ export const STATUS_GUIDE = [
     title: "Bid statuses",
     subtitle: "Status of tenders in the system",
     items: [
-      { key: "Open / Active", desc: "Bid is still open for submission; you can analyze, create a response, and export documents." },
+      { key: "Open / Active", desc: "Bid is still open for submission; you can analyze, start a response (with vault documents), and export documents." },
       { key: "In Progress", desc: "Bid is being processed or you have started work on it." },
       { key: "Closed", desc: "Submission deadline has passed or the bid is no longer accepting responses." },
     ],
@@ -144,9 +223,18 @@ export const STATUS_GUIDE = [
     title: "Response statuses",
     subtitle: "Status of your bid responses",
     items: [
-      { key: "Draft", desc: "Response is being prepared; add vendor quotes, run compliance, generate documents. Not yet submitted." },
+      { key: "Draft", desc: "Response is being prepared; tender application attachments are fixed when you applied from the vault. Add vendor quotes, run compliance, generate documents. Not yet submitted." },
       { key: "Submitted", desc: "Response has been submitted to the buyer." },
       { key: "Won / Lost", desc: "Outcome after evaluation (when tracked)." },
+    ],
+  },
+  {
+    title: "Tender vault & application files",
+    subtitle: "Library vs. copies on a response",
+    items: [
+      { key: "Vault document", desc: "A categorized file you uploaded under Tender documents; shared across bids in the same organization workspace until you delete it." },
+      { key: "Tender application attachment", desc: "A copy made when you applied to a specific bid; listed on that response with download links. Does not replace GeM portal submission." },
+      { key: "Generated document", desc: "Technical bid DOCX, financial bid, or compliance Excel created from the Responses workflow (Draft / Approved)." },
     ],
   },
   {
@@ -160,10 +248,10 @@ export const STATUS_GUIDE = [
 ];
 
 export const GETTING_STARTED = [
-  "Create or join an organization in Organizations.",
-  "Set your default organization in Settings.",
-  "Go to All Bids and fetch bids from GeM using a keyword.",
-  "Run AI Analysis on bids to extract requirements.",
-  "Create a response, add vendor quotes, run compliance check, and generate documents.",
-  "Review and approve documents before submission.",
+  "Create or join an organization in Organizations and set your default organization in Settings.",
+  "Open Profile → Tender documents (or Quick links here) and upload common application files by category (GST, PAN, registration, bank proof, etc.).",
+  "Go to All Bids, fetch tenders from GeM with a keyword, then open a bid with View.",
+  "Run AI Analysis when you want extracted requirements and a compliance-oriented summary.",
+  "Click Start response (or the workspace Submit / Quotes step), select vault documents to attach, then continue on the Responses page.",
+  "Add vendor quotes, run compliance check, generate technical / financial / Excel outputs, and approve documents before you treat the package as ready for the buyer portal.",
 ];

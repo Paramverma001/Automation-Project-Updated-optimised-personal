@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Bell, ChevronDown, LogOut, Search, FileText, Send, Building2, FileStack, ExternalLink } from "lucide-react";
+import { Bell, ChevronDown, LogOut, Search, FileText, Send, Building2, FileStack, ExternalLink, FolderOpen } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useOrganisation } from "../../store/OrganisationContext";
 import { usePreferences } from "../../store/PreferencesContext";
@@ -14,6 +14,7 @@ import {
 import { globalSearch } from "../../services/searchService";
 import { getAvatarUrl } from "../../services/profileService";
 import { playNotificationTone } from "../../utils/notificationSound";
+import { getNotificationDestination, goToNotificationDestination } from "../../utils/notificationNavigation";
 import { API_BASE_URL, STORAGE_KEYS } from "../../config/constants";
 import { getItem } from "../../utils/safeStorage";
 
@@ -85,61 +86,14 @@ export default function Navbar() {
     if (!notif?.read) {
       playNotificationTone();
       setToastNotif(notif);
-      setTimeout(() => setToastNotif(null), 5000);
+      setTimeout(() => setToastNotif(null), 8000);
     }
   }, []);
 
-  const connectWs = useCallback(() => {
-    const token = getItem(STORAGE_KEYS.TOKEN);
-    if (!token) {
-      startPolling();
-      return;
-    }
-
-    const baseURL = API_BASE_URL || "/api/v1";
-    const fullUrl = baseURL.startsWith("http") ? baseURL : `${window.location.origin}${baseURL}`;
-    const apiUrl = new URL(fullUrl);
-    const proto = apiUrl.protocol === "https:" ? "wss:" : "ws:";
-    const wsPath = `${apiUrl.pathname.replace(/\/$/, "")}/notifications/ws`;
-    const url = `${proto}//${apiUrl.host}${wsPath}?token=${encodeURIComponent(token)}`;
-
-    try {
-      const ws = new WebSocket(url);
-      wsRef.current = ws;
-
-      const pingInterval = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) ws.send("ping");
-      }, 25000);
-
-      ws.onopen = () => {
-        stopPolling();
-      };
-
-      ws.onmessage = (evt) => {
-        if (evt.data === "ping" || evt.data === "pong") return;
-        try {
-          const notif = JSON.parse(evt.data);
-          setNotifications((prev) => [notif, ...prev].slice(0, 50));
-          if (!notif.read) {
-            setUnreadCount((c) => c + 1);
-            showNewNotification(notif);
-          }
-        } catch { /* non-JSON keepalive */ }
-      };
-
-      ws.onclose = () => {
-        clearInterval(pingInterval);
-        wsRef.current = null;
-        startPolling();
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch {
-      startPolling();
-    }
-  }, [startPolling, stopPolling, showNewNotification]);
+  const loadNotifsRef = useRef(loadNotifs);
+  loadNotifsRef.current = loadNotifs;
+  const showNewNotificationRef = useRef(showNewNotification);
+  showNewNotificationRef.current = showNewNotification;
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -185,16 +139,157 @@ export default function Navbar() {
   }, []);
 
   useEffect(() => {
-    loadNotifs();
-    connectWs();
-    return () => {
+    if (!user) {
       stopPolling();
       if (wsRef.current) {
-        wsRef.current.close();
+        try {
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch {
+          /* ignore */
+        }
+        wsRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer = null;
+    let backoffMs = 2000;
+    let pingInterval = null;
+
+    const clearPing = () => {
+      if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+      }
+    };
+
+    const teardownWs = () => {
+      clearPing();
+      if (wsRef.current) {
+        try {
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch {
+          /* ignore */
+        }
         wsRef.current = null;
       }
     };
-  }, [loadNotifs, connectWs, stopPolling]);
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer) return;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (cancelled || !getItem(STORAGE_KEYS.TOKEN)) return;
+        backoffMs = Math.min(Math.round(backoffMs * 1.5), 60000);
+        openSocket();
+      }, backoffMs);
+    };
+
+    const openSocket = () => {
+      if (cancelled) return;
+      const token = getItem(STORAGE_KEYS.TOKEN);
+      if (!token) {
+        startPolling();
+        return;
+      }
+
+      teardownWs();
+
+      const baseURL = API_BASE_URL || "/api/v1";
+      const fullUrl = baseURL.startsWith("http") ? baseURL : `${window.location.origin}${baseURL}`;
+      let apiUrl;
+      try {
+        apiUrl = new URL(fullUrl);
+      } catch {
+        startPolling();
+        return;
+      }
+      const proto = apiUrl.protocol === "https:" ? "wss:" : "ws:";
+      const wsPath = `${apiUrl.pathname.replace(/\/$/, "")}/notifications/ws`;
+      const url = `${proto}//${apiUrl.host}${wsPath}?token=${encodeURIComponent(token)}`;
+
+      let ws;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        startPolling();
+        scheduleReconnect();
+        return;
+      }
+
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        backoffMs = 2000;
+        stopPolling();
+        loadNotifsRef.current();
+      };
+
+      ws.onmessage = (evt) => {
+        if (evt.data === "ping" || evt.data === "pong") return;
+        try {
+          const notif = JSON.parse(evt.data);
+          setNotifications((prev) => [notif, ...prev].slice(0, 50));
+          if (!notif.read) {
+            setUnreadCount((c) => c + 1);
+            showNewNotificationRef.current(notif);
+          }
+        } catch {
+          /* non-JSON keepalive */
+        }
+      };
+
+      ws.onerror = () => {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+      };
+
+      ws.onclose = () => {
+        clearPing();
+        wsRef.current = null;
+        startPolling();
+        if (!cancelled && getItem(STORAGE_KEYS.TOKEN)) {
+          scheduleReconnect();
+        }
+      };
+
+      pingInterval = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+      }, 25000);
+    };
+
+    loadNotifs();
+    openSocket();
+
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || !getItem(STORAGE_KEYS.TOKEN)) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      backoffMs = 2000;
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        openSocket();
+      } else {
+        loadNotifsRef.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      teardownWs();
+      stopPolling();
+    };
+  }, [user, startPolling, stopPolling]);
 
   const openNotifPanel = () => {
     const next = !notifOpen;
@@ -210,6 +305,23 @@ export default function Navbar() {
       );
       setUnreadCount((c) => Math.max(0, c - 1));
     } catch {}
+  };
+
+  const handleNotificationActivate = async (n, { closePanel = true } = {}) => {
+    if (!n) return;
+    if (n.id && !n.read) {
+      try {
+        await markNotificationRead(n.id);
+        setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+        setUnreadCount((c) => Math.max(0, c - 1));
+      } catch {
+        /* ignore */
+      }
+    }
+    if (closePanel) setNotifOpen(false);
+    setToastNotif(null);
+    const dest = getNotificationDestination(n);
+    if (dest) goToNotificationDestination(navigate, dest);
   };
 
   const handleMarkAllRead = async () => {
@@ -269,13 +381,7 @@ export default function Navbar() {
           role="alert"
           className="fixed top-20 right-6 z-[100] max-w-sm bg-white rounded-lg shadow-lg border border-gray-200 p-4 flex items-start gap-3 ring-2 ring-primary-500/20 cursor-pointer hover:shadow-xl transition-shadow"
           onClick={() => {
-            setToastNotif(null);
-            setNotifOpen(true);
-            loadNotifs();
-            if (toastNotif.link) {
-              if (toastNotif.link.startsWith("http")) window.open(toastNotif.link, "_blank");
-              else navigate(toastNotif.link);
-            }
+            void handleNotificationActivate(toastNotif, { closePanel: false });
           }}
         >
           <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
@@ -291,6 +397,9 @@ export default function Navbar() {
             {toastNotif.body && (
               <p className="text-sm text-gray-600 mt-0.5 line-clamp-2">{toastNotif.body}</p>
             )}
+            {getNotificationDestination(toastNotif) && (
+              <p className="text-xs text-primary-600 font-medium mt-1.5">Click to open</p>
+            )}
           </div>
           <button
             type="button"
@@ -303,7 +412,7 @@ export default function Navbar() {
         </div>
       )}
 
-      <header className="relative z-40 h-16 bg-white/90 backdrop-blur-md flex items-center justify-between px-6 border-b border-gray-200 shrink-0 shadow-sm">
+      <header className="relative z-40 h-16 bg-white flex items-center justify-between px-6 border-b border-gray-200 shrink-0 shadow-sm">
         <div className="flex items-center gap-8 min-w-0 flex-1">
           <button
             type="button"
@@ -512,21 +621,13 @@ export default function Navbar() {
                           alert: "bg-red-500",
                         };
                         const badgeColor = typeColors[n.type] ?? typeColors.info;
-                        const handleClick = () => {
-                          if (!n.read) handleMarkRead(n.id);
-                          setNotifOpen(false);
-                          if (n.link) {
-                            if (n.link.startsWith("http")) window.open(n.link, "_blank");
-                            else navigate(n.link);
-                          }
-                        };
                         return (
                           <li
                             key={n.id}
-                            onClick={handleClick}
+                            onClick={() => void handleNotificationActivate(n)}
                             className={`px-4 py-3 border-b border-gray-50 last:border-0 hover:bg-gray-50 transition-colors ${
                               !n.read ? "bg-primary-50/50" : ""
-                            } ${n.link ? "cursor-pointer" : ""}`}
+                            } cursor-pointer`}
                           >
                             <div className="flex justify-between gap-2">
                               <div className="min-w-0 flex-1 flex gap-2">
@@ -600,7 +701,7 @@ export default function Navbar() {
                   aria-hidden
                   onClick={() => setProfileOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
+                <div className="absolute right-0 top-full mt-1 w-56 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
                   <button
                     type="button"
                     onClick={() => {
@@ -610,6 +711,17 @@ export default function Navbar() {
                     className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
                   >
                     Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate("/tender-documents");
+                      setProfileOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    <FolderOpen className="h-4 w-4 text-gray-500 shrink-0" />
+                    Tender documents
                   </button>
                   <button
                     type="button"

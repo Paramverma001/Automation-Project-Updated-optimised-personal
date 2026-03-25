@@ -33,6 +33,12 @@ SAMPLE_BID_DOC = {
 }
 
 
+def _sample_bid(org_id):
+    if org_id:
+        return {**SAMPLE_BID_DOC, "organization_ids": [org_id]}
+    return SAMPLE_BID_DOC
+
+
 # ---------------------------------------------------------------------------
 # Auth checks
 # ---------------------------------------------------------------------------
@@ -68,6 +74,11 @@ def test_bids_similar_requires_auth(client: TestClient):
     assert r.status_code == 401
 
 
+def test_bids_document_readiness_requires_auth(client: TestClient):
+    r = client.get(f"/api/v1/bids/{SAMPLE_OID}/document-readiness")
+    assert r.status_code == 401
+
+
 def test_bids_decision_requires_auth(client: TestClient):
     r = client.post(f"/api/v1/bids/{SAMPLE_OID}/decision")
     assert r.status_code == 401
@@ -83,16 +94,16 @@ def test_crawl_config_requires_auth(client: TestClient):
 # ---------------------------------------------------------------------------
 
 
-def test_bids_list_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_list_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get("/api/v1/bids", headers=auth_headers)
     assert r.status_code == 200
     data = r.json()
     assert isinstance(data, list)
 
 
-def test_bids_get_by_id_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_get_by_id_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}", headers=auth_headers)
     assert r.status_code == 200
     data = r.json()
@@ -120,17 +131,18 @@ def test_bids_search_success(mock_fetch, client: TestClient, auth_headers, mock_
 
 
 @patch("app.services.vector_service.find_similar_bids", return_value=[])
-def test_bids_similar_success(mock_vs, client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_similar_success(mock_vs, client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/similar", headers=auth_headers)
     assert r.status_code == 200
     assert r.json() == []
 
 
-def test_bids_similar_with_results(client: TestClient, auth_headers, mock_mongo):
+def test_bids_similar_with_results(client: TestClient, auth_headers, org_id, mock_mongo):
     other_oid = ObjectId()
-    other_doc = {**SAMPLE_BID_DOC, "_id": other_oid, "id": str(other_oid), "title": "Another Laptop Bid"}
-    mock_mongo.set_docs([SAMPLE_BID_DOC, other_doc], collection="raw_bids")
+    base = _sample_bid(org_id)
+    other_doc = {**base, "_id": other_oid, "id": str(other_oid), "title": "Another Laptop Bid"}
+    mock_mongo.set_docs([base, other_doc], collection="raw_bids")
 
     similar_results = [{"bid_id": str(other_oid), "score": 0.92}]
     with patch("app.services.vector_service.find_similar_bids", return_value=similar_results):
@@ -152,37 +164,37 @@ def test_bids_analyze_success(mock_rl, mock_analyze, client: TestClient, auth_he
     assert "key_requirements" in data or "bid_id" in data
 
 
-def test_bids_export_docx_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_export_docx_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/export-docx", headers=auth_headers)
     assert r.status_code == 200
     assert "application" in r.headers.get("content-type", "")
 
 
-def test_bids_export_pdf_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_export_pdf_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/export-pdf", headers=auth_headers)
     assert r.status_code == 200
     assert r.content[:4] == b"%PDF"
 
 
-def test_bids_export_excel_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_export_excel_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/export-excel", headers=auth_headers)
     assert r.status_code == 200
     assert len(r.content) > 0
 
 
-def test_bids_compliance_checklist_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_compliance_checklist_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/compliance-checklist", headers=auth_headers)
     assert r.status_code == 200
     data = r.json()
     assert "status" in data
 
 
-def test_bids_requirements_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_requirements_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/requirements", headers=auth_headers)
     assert r.status_code == 200
     data = r.json()
@@ -190,8 +202,8 @@ def test_bids_requirements_success(client: TestClient, auth_headers, mock_mongo)
     assert len(data["key_requirements"]) > 0
 
 
-def test_bids_pdf_url_success(client: TestClient, auth_headers, mock_mongo):
-    mock_mongo.set_docs([SAMPLE_BID_DOC], collection="raw_bids")
+def test_bids_pdf_url_success(client: TestClient, auth_headers, org_id, mock_mongo):
+    mock_mongo.set_docs([_sample_bid(org_id)], collection="raw_bids")
     r = client.get(f"/api/v1/bids/{SAMPLE_OID}/pdf-url", headers=auth_headers)
     assert r.status_code == 200
     assert "url" in r.json()

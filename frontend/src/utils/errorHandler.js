@@ -45,6 +45,8 @@ export function getApiErrorMessage(err, fallback = "An error occurred") {
         return "Access denied. You don't have permission for this action.";
       case 404:
         return "This API endpoint is not available (404). Ensure the backend is running and the API URL is configured correctly.";
+      case 429:
+        return err.response.data?.detail || "Too many requests. Please wait a moment and try again.";
       case 409:
         return err.response.data?.detail || "Conflict. This resource already exists.";
       case 500:

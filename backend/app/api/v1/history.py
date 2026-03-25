@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 from typing import List, Dict, Any
 
 from fastapi import APIRouter, Depends
-from bson import ObjectId  # type: ignore
 
 from app.api.v1.auth import current_active_user
+from app.api.deps.organization import get_active_organization_id
 from app.database import MongoDB, Collections
 from app.models.user import User
 
@@ -23,7 +23,10 @@ def _serialize_dt(dt: datetime | None) -> str | None:
 
 
 @router.get("/searches")
-async def get_search_history(current_user: User = Depends(current_active_user)) -> List[Dict[str, Any]]:
+async def get_search_history(
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+) -> List[Dict[str, Any]]:
   """
   Return recent search history: per keyword how many bids we have
   and when we last scraped for that keyword.
@@ -31,6 +34,7 @@ async def get_search_history(current_user: User = Depends(current_active_user)) 
   coll = MongoDB.get_collection(Collections.RAW_BIDS)
 
   pipeline = [
+    {"$match": {"organization_ids": active_org_id}},
     {
       "$group": {
         "_id": {
@@ -75,14 +79,21 @@ async def get_search_history(current_user: User = Depends(current_active_user)) 
 
 
 @router.delete("/searches")
-async def clear_search_history(current_user: User = Depends(current_active_user)) -> Dict[str, Any]:
+async def clear_search_history(
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+) -> Dict[str, Any]:
   """
-  Delete all stored bids from MongoDB. This clears the search history.
-  Use with caution – this permanently removes all fetched bids.
+  Remove this organization's access to stored bids (pull org tag). Documents shared with other orgs remain.
   """
   coll = MongoDB.get_collection(Collections.RAW_BIDS)
-  result = await coll.delete_many({})
+  result = await coll.update_many(
+      {"organization_ids": active_org_id},
+      {"$pull": {"organization_ids": active_org_id}},
+  )
+  deleted = await coll.delete_many({"organization_ids": {"$size": 0}})
   return {
-    "deleted_count": result.deleted_count,
-    "message": f"Cleared {result.deleted_count} bid(s) from history.",
+    "modified_count": result.modified_count,
+    "deleted_count": deleted.deleted_count,
+    "message": f"Removed workspace bids for your organization ({result.modified_count} updated, {deleted.deleted_count} fully removed).",
   }

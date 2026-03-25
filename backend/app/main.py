@@ -10,10 +10,12 @@ try:
 except Exception:
     pass
 
+import uuid
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 
 from app.config import settings
 from app.database import init_db, close_db, MongoDB
@@ -47,6 +49,16 @@ async def lifespan(app: FastAPI):
                 logger.warning("Profile migration (last_edited_at): %s", e)
         MongoDB.connect()
         logger.info("MongoDB connected")
+        try:
+            from app.services.bid_service import ensure_raw_bids_indexes
+            await ensure_raw_bids_indexes()
+        except Exception as e:
+            logger.debug("Bid list indexes skipped: %s", e)
+        try:
+            from app.services.tender_vault_service import ensure_tender_vault_indexes
+            await ensure_tender_vault_indexes()
+        except Exception as e:
+            logger.debug("Tender vault indexes skipped: %s", e)
         try:
             from app.services.template_service import seed_default_templates
             await seed_default_templates()
@@ -102,6 +114,17 @@ app = FastAPI(
     lifespan=lifespan,
     debug=settings.DEBUG,
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """Propagate X-Request-ID for tracing (client may send; else assign UUID)."""
+    rid = (request.headers.get("X-Request-ID") or "").strip() or str(uuid.uuid4())
+    request.state.request_id = rid
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
 
 _cors_origins = settings.cors_origins_list
 if not _cors_origins:
@@ -228,20 +251,21 @@ async def health_detailed():
 
 
 @app.exception_handler(404)
-async def not_found_handler(request, exc):
+async def not_found_handler(request: Request, exc):
     """Return 404 JSON."""
-    return JSONResponse(
-        status_code=404,
-        content={
-            "success": False,
-            "message": "Resource not found",
-            "data": None,
-        }
-    )
+    rid = getattr(request.state, "request_id", None)
+    payload = {
+        "success": False,
+        "message": "Resource not found",
+        "data": None,
+    }
+    if rid:
+        payload["request_id"] = rid
+    return JSONResponse(status_code=404, content=payload, headers={"X-Request-ID": rid} if rid else {})
 
 
 @app.exception_handler(Exception)
-async def internal_error_handler(request, exc):
+async def internal_error_handler(request: Request, exc):
     """Return 500 JSON for unhandled exceptions. Let HTTPException pass through."""
     from starlette.exceptions import HTTPException as StarletteHTTPException
     if isinstance(exc, StarletteHTTPException):
@@ -250,15 +274,20 @@ async def internal_error_handler(request, exc):
     error_detail = str(exc)
     if getattr(app, "debug", False):
         error_detail = traceback.format_exc()
-    logger.error("Error on %s: %s", request.url.path, error_detail, exc_info=True)
+    rid = getattr(request.state, "request_id", None)
+    logger.error("Error on %s request_id=%s: %s", request.url.path, rid, error_detail, exc_info=True)
+    payload = {
+        "success": False,
+        "message": "Internal server error",
+        "detail": error_detail if getattr(app, "debug", False) else "Check server logs",
+        "data": None,
+    }
+    if rid:
+        payload["request_id"] = rid
     return JSONResponse(
         status_code=500,
-        content={
-            "success": False,
-            "message": "Internal server error",
-            "detail": error_detail if getattr(app, "debug", False) else "Check server logs",
-            "data": None,
-        },
+        content=payload,
+        headers={"X-Request-ID": rid} if rid else {},
     )
 
 

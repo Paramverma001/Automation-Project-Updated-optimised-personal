@@ -3,9 +3,10 @@ Storage for bid PDFs (local or S3). Validates type and size so we never store ex
 """
 
 import logging
+import re
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from app.config import settings
 
@@ -13,8 +14,12 @@ logger = logging.getLogger(__name__)
 
 LOCAL_STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "pdfs"
 AVATAR_STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "avatars"
+TENDER_VAULT_STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "tender_vault"
+RESPONSE_TENDER_ATTACHMENTS_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "response_tender_attachments"
 MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024
+MAX_TENDER_VAULT_FILE_BYTES = 25 * 1024 * 1024
 MAX_AVATAR_SIZE_BYTES = 2 * 1024 * 1024  # 2MB
+TENDER_VAULT_ALLOWED_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".doc", ".docx", ".xlsx"}
 ALLOWED_AVATAR_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp"}
 PDF_MAGIC = b"%PDF"
 
@@ -27,6 +32,115 @@ def _ensure_local_dir() -> Path:
 def _ensure_avatar_dir() -> Path:
     AVATAR_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     return AVATAR_STORAGE_DIR
+
+
+def _ensure_tender_vault_dir() -> Path:
+    TENDER_VAULT_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    return TENDER_VAULT_STORAGE_DIR
+
+
+def _ensure_response_tender_attachments_dir() -> Path:
+    RESPONSE_TENDER_ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    return RESPONSE_TENDER_ATTACHMENTS_DIR
+
+
+def _safe_filename(name: str, max_len: int = 120) -> str:
+    base = Path(name or "upload").name
+    base = re.sub(r"[^\w.\-]", "_", base)[:max_len]
+    return base or "upload"
+
+
+def _safe_path_segment(seg: str, max_len: int = 96) -> str:
+    s = re.sub(r"[^a-zA-Z0-9_-]", "_", str(seg))[:max_len]
+    return s or "ws"
+
+
+def store_tender_vault_file(
+    user_id: str,
+    workspace_id: str,
+    content: bytes,
+    filename: str,
+) -> Tuple[str, str]:
+    """
+    Store a tender vault upload. Returns (relative_api_path, stored_disk_name).
+    relative_api_path is like /api/v1/tender-vault/files/{user}/{workspace}/{name}
+    """
+    if len(content) > MAX_TENDER_VAULT_FILE_BYTES:
+        raise ValueError(f"File exceeds max size ({MAX_TENDER_VAULT_FILE_BYTES // (1024 * 1024)}MB)")
+    safe_user = _safe_path_segment(user_id, 40)
+    safe_ws = _safe_path_segment(workspace_id, 96)
+    orig = _safe_filename(filename)
+    suf = Path(orig).suffix.lower()
+    if suf not in TENDER_VAULT_ALLOWED_EXT:
+        raise ValueError(f"File type not allowed. Use: {', '.join(sorted(TENDER_VAULT_ALLOWED_EXT))}")
+    if suf == ".pdf" and not content.startswith(PDF_MAGIC):
+        raise ValueError("PDF file appears invalid (missing %PDF header)")
+    disk_name = f"{uuid.uuid4().hex[:16]}_{orig}"
+    subdir = _ensure_tender_vault_dir() / safe_user / safe_ws
+    subdir.mkdir(parents=True, exist_ok=True)
+    path = subdir / disk_name
+    path.write_bytes(content)
+    rel = f"{safe_user}/{safe_ws}/{disk_name}"
+    return f"/api/v1/tender-vault/files/{rel}", disk_name
+
+
+def get_tender_vault_path(rel: str) -> Optional[Path]:
+    """rel is 'user_id/workspace_id/filename' from URL. Returns path if inside vault dir."""
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != ".."]
+    if len(parts) < 3:
+        return None
+    base = _ensure_tender_vault_dir().resolve()
+    path = (base / Path(*parts)).resolve()
+    try:
+        path.relative_to(base)
+    except ValueError:
+        return None
+    if not path.is_file():
+        return None
+    return path
+
+
+def copy_tender_vault_to_response_attachment(
+    storage_key_or_url: str,
+    response_mongo_id: str,
+) -> Optional[Tuple[Path, str]]:
+    """
+    Copy vault file into response attachment folder.
+    Accepts storage_key (user/ws/file) or full /api/v1/tender-vault/files/... URL.
+    Returns (absolute_path, relative_segment) or None.
+    """
+    if not storage_key_or_url:
+        return None
+    rel = storage_key_or_url.strip("/")
+    prefix = "/api/v1/tender-vault/files/"
+    if prefix in storage_key_or_url:
+        rel = storage_key_or_url.split(prefix, 1)[-1].strip("/")
+    src = get_tender_vault_path(rel)
+    if not src:
+        return None
+    safe_rid = "".join(c for c in str(response_mongo_id) if c.isalnum())[:32]
+    dest_dir = _ensure_response_tender_attachments_dir() / safe_rid
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_name = f"{uuid.uuid4().hex[:10]}_{src.name}"
+    dest = dest_dir / dest_name
+    dest.write_bytes(src.read_bytes())
+    return dest, f"{safe_rid}/{dest_name}"
+
+
+def get_response_tender_attachment_path(rel_seg: str) -> Optional[Path]:
+    """rel_seg is '{response_folder}/{filename}' under RESPONSE_TENDER_ATTACHMENTS_DIR."""
+    parts = [p for p in rel_seg.replace("\\", "/").split("/") if p and p != ".." and p != "."]
+    if len(parts) != 2:
+        return None
+    base = _ensure_response_tender_attachments_dir().resolve()
+    path = (base / parts[0] / parts[1]).resolve()
+    try:
+        path.relative_to(base)
+    except ValueError:
+        return None
+    if not path.is_file():
+        return None
+    return path
 
 
 def store_avatar(user_id: str, content: bytes, content_type: str, filename: str = "") -> str:

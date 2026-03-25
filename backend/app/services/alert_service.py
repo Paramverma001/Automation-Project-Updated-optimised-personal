@@ -2,6 +2,7 @@
 
 import logging
 from typing import Any, Dict, List
+from urllib.parse import quote
 
 from app.database import MongoDB
 
@@ -132,7 +133,7 @@ async def check_and_send_alerts(bids: list, keyword: str) -> None:
                 title=f"New bids matching \"{keyword}\"",
                 body=f"{bid_titles}{suffix}",
                 notification_type="alert",
-                link=f"/bids?q={keyword}",
+                link=f"/bids?q={quote(keyword, safe='')}",
                 send_email=True,
             )
         except Exception as exc:

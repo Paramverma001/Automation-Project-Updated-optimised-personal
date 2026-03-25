@@ -1,6 +1,18 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { FileText, BarChart2, ChevronDown, ChevronUp, CheckCircle2, Circle, Clock, RefreshCw } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  FileText,
+  BarChart2,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  History,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import {
   PieChart,
   Pie,
@@ -12,77 +24,145 @@ import {
   Tooltip,
   ResponsiveContainer,
   Legend,
+  LineChart,
+  Line,
 } from "recharts";
 import StatCard from "../components/ui/StatCard";
 import Card from "../components/ui/Card";
 import AlertPanel from "../components/ui/AlertPanel";
 import StatusBadge from "../components/ui/StatusBadge";
 import HelpTip from "../components/ui/HelpTip";
+import { PageSkeleton } from "../components/ui/PageSkeleton";
 import { usePreferences } from "../store/PreferencesContext";
-import { getDashboard, getWinLossSummary } from "../services/analyticsService";
+import {
+  getDashboard,
+  getWinLossSummary,
+  getDashboardChartResets,
+  postDashboardChartReset,
+  deleteDashboardChartResets,
+} from "../services/analyticsService";
 import { getBids, getTopRecommendedBids } from "../services/bidService";
+import { STORAGE_KEYS } from "../config/constants";
+import { getItem, setItem } from "../utils/safeStorage";
 
 const PAGE_SIZE = 5;
+const CHART_HISTORY_MAX = 50;
+
+/** @typedef {{ at: string, stats: Record<string, unknown> }} ChartResetEntry */
+
+function apiErrMessage(err, fallback) {
+  if (!err) return "";
+  const d = err?.response?.data?.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d) && d[0]?.msg) return d[0].msg;
+  if (!err?.response && (err?.message?.includes("Network") || err?.code === "ECONNREFUSED")) {
+    return "Backend not reachable. Ensure the backend is running and VITE_API_BASE_URL is set correctly.";
+  }
+  return fallback;
+}
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { formatDate } = usePreferences();
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [dashboardData, setDashboardData] = useState(null);
-  const [bids, setBids] = useState([]);
-  const [topBids, setTopBids] = useState([]);
-  const [winLoss, setWinLoss] = useState(null);
   const [expandedChart, setExpandedChart] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [chartHistoryOpen, setChartHistoryOpen] = useState(false);
+  /** @type {[ChartResetEntry[], React.Dispatch<React.SetStateAction<ChartResetEntry[]>>]} */
+  const [chartHistory, setChartHistory] = useState([]);
 
-  const loadDashboard = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoading(true);
-    else setRefreshing(true);
-    setError("");
-    try {
-      const [dashResult, bidsResult, topResult, winLossResult] = await Promise.allSettled([
-        getDashboard(),
-        getBids({ limit: 50 }),
-        getTopRecommendedBids({ limit: 3, days: 7 }),
-        getWinLossSummary().catch(() => null),
-      ]);
-      if (dashResult.status === "fulfilled") {
-        setDashboardData(dashResult.value);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await getDashboardChartResets(CHART_HISTORY_MAX);
+        if (cancelled) return;
+        if (Array.isArray(list)) {
+          setChartHistory(list);
+          try {
+            setItem(STORAGE_KEYS.DASHBOARD_CHART_RESET_HISTORY, JSON.stringify(list));
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+      } catch {
+        /* fall back to device storage */
       }
-      if (bidsResult.status === "fulfilled") {
-        setBids(Array.isArray(bidsResult.value) ? bidsResult.value : []);
+      if (cancelled) return;
+      try {
+        const raw = getItem(STORAGE_KEYS.DASHBOARD_CHART_RESET_HISTORY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setChartHistory(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setChartHistory([]);
       }
-      if (topResult.status === "fulfilled") {
-        setTopBids(Array.isArray(topResult.value) ? topResult.value : []);
-      }
-      if (winLossResult.status === "fulfilled" && winLossResult.value) {
-        setWinLoss(winLossResult.value);
-      }
-      const err1 = dashResult.status === "rejected" ? dashResult.reason : null;
-      const err2 = bidsResult.status === "rejected" ? bidsResult.reason : null;
-      const err = err1 || err2;
-      if (err) {
-        const msg = err?.response?.data?.detail
-          ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
-          : err?.message?.includes("Network") || !err?.response
-          ? "Backend not reachable. Ensure the backend is running and VITE_API_BASE_URL is set correctly."
-          : "Failed to load dashboard";
-        setError(msg);
-      }
-    } catch (err) {
-      const msg = err?.response?.data?.detail || (!err?.response ? "Backend not reachable. Ensure the backend is running." : "Failed to load dashboard");
-      setError(msg);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    if (!chartHistoryOpen) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setChartHistoryOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [chartHistoryOpen]);
+
+  const dashQ = useQuery({
+    queryKey: ["analytics", "dashboard"],
+    queryFn: getDashboard,
+    staleTime: 60_000,
+    placeholderData: (previousData) => previousData,
+  });
+  const bidsQ = useQuery({
+    queryKey: ["bids", "list", { keyword: null, limit: 50 }],
+    queryFn: () => getBids({ limit: 50 }),
+    staleTime: 30_000,
+    placeholderData: (previousData) => previousData,
+  });
+  const topQ = useQuery({
+    queryKey: ["bids", "topRecommended", 3, 7],
+    queryFn: () => getTopRecommendedBids({ limit: 3, days: 7 }),
+    staleTime: 60_000,
+    placeholderData: (previousData) => previousData,
+  });
+  const winQ = useQuery({
+    queryKey: ["analytics", "winLoss"],
+    queryFn: getWinLossSummary,
+    staleTime: 60_000,
+    placeholderData: (previousData) => previousData,
+  });
+
+  const dashboardData = dashQ.data ?? null;
+  const bids = Array.isArray(bidsQ.data) ? bidsQ.data : [];
+  const topBids = Array.isArray(topQ.data) ? topQ.data : [];
+  const winLoss = winQ.data ?? null;
+
+  /* Only block the whole page until core dashboard + bid list have loaded once; top/win load in background. */
+  const showFullPageSkeleton =
+    (dashQ.isPending && dashboardData == null) &&
+    (bidsQ.isPending && bidsQ.data === undefined);
+  const refreshing =
+    (dashQ.isFetching && !dashQ.isPending) ||
+    (bidsQ.isFetching && !bidsQ.isPending) ||
+    (topQ.isFetching && !topQ.isPending) ||
+    (winQ.isFetching && !winQ.isPending);
+
+  const error = useMemo(() => {
+    const e = dashQ.error || bidsQ.error;
+    return apiErrMessage(e, "Failed to load dashboard");
+  }, [dashQ.error, bidsQ.error]);
+
+  const refreshAll = () => {
+    queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
+    queryClient.invalidateQueries({ queryKey: ["bids", "list"] });
+    queryClient.invalidateQueries({ queryKey: ["bids", "topRecommended"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics", "winLoss"] });
+  };
 
   const stats = dashboardData?.statistics || {};
   const recentActivity = dashboardData?.recent_activity || [];
@@ -121,6 +201,68 @@ export default function Dashboard() {
       ? Math.round(((winLoss.won ?? 0) / ((winLoss.won ?? 0) + (winLoss.lost ?? 0))) * 100)
       : null;
 
+  const handleResetCharts = useCallback(async () => {
+    const statsPayload = {
+      totalBids,
+      analyzedCount,
+      last7Days,
+      dueThisWeek,
+      winRate,
+      compliance: { ...byStatus },
+      categories: categoryBarData.slice(0, 10),
+      responses: winLoss
+        ? {
+            draft: winLoss.draft ?? 0,
+            submitted: winLoss.submitted ?? 0,
+            won: winLoss.won ?? 0,
+            lost: winLoss.lost ?? 0,
+            other: winLoss.other ?? 0,
+          }
+        : null,
+      expandedBeforeReset: expandedChart,
+    };
+    setExpandedChart(null);
+    setPage(1);
+    queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
+    queryClient.invalidateQueries({ queryKey: ["bids", "list"] });
+    queryClient.invalidateQueries({ queryKey: ["bids", "topRecommended"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics", "winLoss"] });
+    try {
+      await postDashboardChartReset(statsPayload);
+      const list = await getDashboardChartResets(CHART_HISTORY_MAX);
+      if (Array.isArray(list)) {
+        setChartHistory(list);
+        try {
+          setItem(STORAGE_KEYS.DASHBOARD_CHART_RESET_HISTORY, JSON.stringify(list));
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      const entry = { at: new Date().toISOString(), stats: statsPayload };
+      setChartHistory((prev) => {
+        const next = [entry, ...prev].slice(0, CHART_HISTORY_MAX);
+        try {
+          setItem(STORAGE_KEYS.DASHBOARD_CHART_RESET_HISTORY, JSON.stringify(next));
+        } catch {
+          /* ignore quota */
+        }
+        return next;
+      });
+    }
+  }, [
+    totalBids,
+    analyzedCount,
+    last7Days,
+    dueThisWeek,
+    winRate,
+    byStatus,
+    categoryBarData,
+    winLoss,
+    expandedChart,
+    queryClient,
+  ]);
+
   const upcomingDeadlines = Array.isArray(bids)
     ? bids
         .map((b) => ({
@@ -137,38 +279,67 @@ export default function Dashboard() {
 
   const trends = dashboardData?.trends || {};
   const _ensureChartData = (arr, fallbackVal) => {
-    if (Array.isArray(arr) && arr.length > 0) return arr;
+    const normalize = (rows) =>
+      rows.map((d, i) => ({
+        name: String(d?.name ?? d?.label ?? i),
+        value: Math.max(0, Number(d?.value ?? d?.count ?? d?.y ?? 0) || 0),
+      }));
+    if (Array.isArray(arr) && arr.length > 0) return normalize(arr);
     const v = fallbackVal ?? 0;
     return [0, 1, 2, 3, 4].map((i) => ({ name: String(i), value: v }));
   };
   const activeBidsTrend = _ensureChartData(trends.bids_over_time, totalBids);
-  const responsesTrend = _ensureChartData(trends.responses_over_time, winLoss?.draft ?? 0);
   const dueThisWeekTrend = _ensureChartData(trends.due_over_time, dueThisWeek);
-  const winRateSlice =
-    winRate != null
-      ? [
-          { name: "Won", value: winRate },
-          { name: "Other", value: Math.max(0, 100 - winRate) },
-        ]
-      : [
-          { name: "Won", value: 0 },
-          { name: "Other", value: 100 },
-        ];
 
-  // Responses bar chart: Draft, Submitted, Won, Lost (always 4 bars for consistent layout)
-  const responsesBarData = winLoss
-    ? [
-        { name: "D", value: winLoss.draft ?? 0 },
-        { name: "S", value: winLoss.submitted ?? 0 },
-        { name: "W", value: winLoss.won ?? 0 },
-        { name: "L", value: winLoss.lost ?? 0 },
-      ]
-    : [
-        { name: "D", value: 0 },
-        { name: "S", value: 0 },
-        { name: "W", value: 0 },
-        { name: "L", value: 0 },
-      ];
+  /**
+   * Mini bar chart: use per-period deltas so bars aren't invisible when cumulative is flat.
+   * Recharts BarChart also needs a numeric Y scale (hidden axis) to compute bar heights.
+   */
+  const activeBidsBarChartData = useMemo(() => {
+    const raw = (activeBidsTrend || []).map((d, i) => ({
+      name: String(d?.name ?? i),
+      value: Math.max(0, Number(d?.value) || 0),
+    }));
+    if (raw.length === 0) return [{ name: "0", value: Math.max(0, totalBids) || 1 }];
+    const deltas = raw.map((r, i) =>
+      i === 0 ? r.value : Math.max(0, r.value - raw[i - 1].value)
+    );
+    const maxD = Math.max(...deltas, 0);
+    const last = raw[raw.length - 1]?.value ?? 0;
+    if (maxD === 0 && last > 0) {
+      const per = Math.max(1, Math.round(last / raw.length));
+      return raw.map((r) => ({ name: r.name, value: per }));
+    }
+    if (maxD === 0 && last === 0 && totalBids > 0) {
+      const per = Math.max(1, Math.round(totalBids / raw.length));
+      return raw.map((r) => ({ name: r.name, value: per }));
+    }
+    return raw.map((r, i) => ({ name: r.name, value: deltas[i] }));
+  }, [activeBidsTrend, totalBids]);
+
+  const activeBidsBarMax = useMemo(
+    () => Math.max(1, ...activeBidsBarChartData.map((d) => d.value)) * 1.08,
+    [activeBidsBarChartData]
+  );
+
+  /** Response mix for mini pie (Draft / Submitted / Won / Lost) */
+  const responsesPieData = useMemo(() => {
+    const d = winLoss?.draft ?? 0;
+    const s = winLoss?.submitted ?? 0;
+    const w = winLoss?.won ?? 0;
+    const l = winLoss?.lost ?? 0;
+    const rows = [
+      { name: "Draft", value: d, fill: "#16a34a" },
+      { name: "Sent", value: s, fill: "#2563eb" },
+      { name: "Won", value: w, fill: "#9333ea" },
+      { name: "Lost", value: l, fill: "#f97316" },
+    ];
+    const sum = d + s + w + l;
+    if (sum === 0) return [{ name: "—", value: 1, fill: "#e2e8f0" }];
+    return rows.filter((r) => r.value > 0);
+  }, [winLoss]);
+
+  const activeBidBarShades = ["#0d47a1", "#1565c0", "#1976d2", "#1e88e5", "#2196f3"];
 
   const tableBids = recentActivity.length > 0
     ? recentActivity.map((a, i) => ({
@@ -200,6 +371,7 @@ export default function Dashboard() {
       title: `${needsAnalysis} bid(s) need AI analysis`,
       description: "Run analysis from All Bids to extract requirements",
       variant: "info",
+      actionPath: "/bids?status=New",
     });
   }
   if (last7Days > 0) {
@@ -208,6 +380,7 @@ export default function Dashboard() {
       title: `${last7Days} new bids fetched (last 7 days)`,
       description: "View in All Bids for latest opportunities",
       variant: "info",
+      actionPath: "/bids",
     });
   }
   if (alerts.length === 0) {
@@ -216,30 +389,31 @@ export default function Dashboard() {
       title: "Welcome",
       description: "Fetch bids from GeM to get started",
       variant: "info",
+      actionPath: "/bids",
     });
   }
 
-  if (loading) {
+  if (showFullPageSkeleton) {
     return (
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-900 mb-6">Dashboard</h1>
-        <p className="text-gray-500">Loading dashboard...</p>
+      <div className="max-w-6xl mx-auto">
+        <h1 className="text-2xl font-semibold text-gray-900 mb-4">Dashboard</h1>
+        <PageSkeleton rows={5} />
       </div>
     );
   }
 
-  if (error && !dashboardData && bids.length === 0) {
+  if (error && !dashboardData && bids.length === 0 && (dashQ.isError || bidsQ.isError)) {
     return (
       <div>
         <h1 className="text-2xl font-semibold text-gray-900 mb-6">Dashboard</h1>
         <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
           <p className="text-red-700 mb-2">{error}</p>
           <p className="text-sm text-gray-600 mb-4">
-            Ensure backend is running: <code className="bg-gray-100 px-1 rounded">./run-backend.sh</code>
+            Ensure the backend is running and <code className="bg-gray-100 px-1 rounded">VITE_API_BASE_URL</code> is set correctly.
           </p>
           <button
             type="button"
-            onClick={() => loadDashboard(true)}
+            onClick={() => refreshAll()}
             className="px-4 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600"
           >
             Retry
@@ -258,8 +432,8 @@ export default function Dashboard() {
         </div>
         <button
           type="button"
-          onClick={() => loadDashboard(false)}
-          disabled={refreshing || loading}
+          onClick={() => refreshAll()}
+          disabled={refreshing || showFullPageSkeleton}
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 hover:border-gray-300 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
           title="Refresh dashboard with latest data"
         >
@@ -268,6 +442,23 @@ export default function Dashboard() {
         </button>
       </div>
       <HelpTip message="Use the Quick Stats to track bids and responses. Click on any bid to view details or run AI analysis." id="dashboard-tip" />
+
+      {totalBids === 0 && !error && (
+        <div className="rounded-xl border border-dashed border-primary-200 bg-primary-50/50 p-6 text-center">
+          <p className="text-gray-800 font-medium">No bids in your workspace yet</p>
+          <p className="text-sm text-gray-600 mt-1 max-w-md mx-auto">
+            Go to <strong>All Bids</strong>, enter a keyword, and use <strong>Fetch from GeM</strong> to load tenders. You can run AI analysis on each bid from there.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/bids")}
+            className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700"
+          >
+            <FileText className="h-4 w-4" />
+            Open All Bids
+          </button>
+        </div>
+      )}
 
       {error && (dashboardData || bids.length > 0) && (
         <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
@@ -283,9 +474,22 @@ export default function Dashboard() {
           hint={last7Days > 0 ? `${last7Days} new bids fetched (7d)` : ""}
           trend={last7Days > 0 ? `+${Math.min(last7Days, 99)}%` : (totalBids > 0 ? "+0%" : null)}
           chart={
-            <ResponsiveContainer width={80} height={56}>
-              <BarChart data={activeBidsTrend} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                <Bar dataKey="value" fill="#2196F3" radius={[2, 2, 0, 0]} minPointSize={3} />
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={activeBidsBarChartData} margin={{ top: 6, right: 4, left: 4, bottom: 2 }}>
+                <XAxis dataKey="name" tick={false} axisLine={false} tickLine={false} height={2} />
+                <YAxis
+                  type="number"
+                  width={0}
+                  tick={false}
+                  axisLine={false}
+                  tickLine={false}
+                  domain={[0, activeBidsBarMax]}
+                />
+                <Bar dataKey="value" radius={[4, 4, 2, 2]} maxBarSize={14} minPointSize={3} isAnimationActive>
+                  {activeBidsBarChartData.map((_, i) => (
+                    <Cell key={String(i)} fill={activeBidBarShades[i % activeBidBarShades.length]} />
+                  ))}
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           }
@@ -294,13 +498,28 @@ export default function Dashboard() {
           title="Responses In Progress"
           value={String(winLoss?.draft ?? 0)}
           color="bg-[#4CAF50]"
-          hint="Draft responses"
+          hint="Share: draft · sent · won · lost"
           trend="→0%"
           chart={
-            <ResponsiveContainer width={80} height={56}>
-              <BarChart data={responsesBarData} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                <Bar dataKey="value" fill="#4CAF50" radius={[2, 2, 0, 0]} minPointSize={3} />
-              </BarChart>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
+                <Pie
+                  data={responsesPieData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={16}
+                  outerRadius={36}
+                  paddingAngle={2}
+                  dataKey="value"
+                  stroke="#fff"
+                  strokeWidth={1}
+                  isAnimationActive
+                >
+                  {responsesPieData.map((row) => (
+                    <Cell key={row.name} fill={row.fill} />
+                  ))}
+                </Pie>
+              </PieChart>
             </ResponsiveContainer>
           }
         />
@@ -311,16 +530,18 @@ export default function Dashboard() {
           hint="Submission deadlines"
           trend={dueThisWeek > 0 ? `-${Math.min(dueThisWeek, 9)}%` : (dueThisWeek === 0 && bids.length > 0 ? "→0%" : null)}
           chart={
-            <ResponsiveContainer width={80} height={56}>
-              <BarChart data={dueThisWeekTrend} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                <defs>
-                  <linearGradient id="dueThisWeekGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#FFC107" />
-                    <stop offset="100%" stopColor="#FF9800" />
-                  </linearGradient>
-                </defs>
-                <Bar dataKey="value" fill="url(#dueThisWeekGradient)" radius={[2, 2, 0, 0]} minPointSize={3} />
-              </BarChart>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={dueThisWeekTrend} margin={{ top: 10, right: 6, left: -18, bottom: 2 }}>
+                <Line
+                  type="stepAfter"
+                  dataKey="value"
+                  stroke="#d97706"
+                  strokeWidth={2.5}
+                  dot={{ r: 3, fill: "#ea580c", stroke: "#fff", strokeWidth: 1 }}
+                  activeDot={{ r: 4 }}
+                  isAnimationActive
+                />
+              </LineChart>
             </ResponsiveContainer>
           }
         />
@@ -331,23 +552,29 @@ export default function Dashboard() {
           hint={winLoss ? `Won ${winLoss.won ?? 0} / Lost ${winLoss.lost ?? 0}` : ""}
           trend={winRate != null && winRate > 0 ? "+2%" : null}
           chart={
-            <ResponsiveContainer width={80} height={56}>
-              <PieChart margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                <Pie
-                  data={winRateSlice}
-                  innerRadius={14}
-                  outerRadius={22}
-                  paddingAngle={2}
-                  dataKey="value"
-                >
-                  {winRateSlice.map((slice, i) => (
-                    <Cell
-                      key={slice.name}
-                      fill={i === 0 ? "#8b5cf6" : "#E0E0E0"}
-                    />
-                  ))}
-                </Pie>
-              </PieChart>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                layout="vertical"
+                data={[{ id: "wr", pct: winRate != null ? Math.min(100, Math.max(0, winRate)) : 0 }]}
+                margin={{ top: 8, right: 10, left: 10, bottom: 8 }}
+              >
+                <defs>
+                  <linearGradient id="dashWinThermoFill" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stopColor="#a78bfa" />
+                    <stop offset="100%" stopColor="#6d28d9" />
+                  </linearGradient>
+                </defs>
+                <XAxis type="number" domain={[0, 100]} hide />
+                <YAxis type="category" dataKey="id" hide width={0} />
+                <Bar
+                  dataKey="pct"
+                  radius={[0, 8, 8, 0]}
+                  barSize={26}
+                  fill="url(#dashWinThermoFill)"
+                  background={{ fill: "#ede9fe" }}
+                  isAnimationActive
+                />
+              </BarChart>
             </ResponsiveContainer>
           }
         />
@@ -431,11 +658,17 @@ export default function Dashboard() {
                 title={a.title}
                 description={a.description}
                 variant={a.variant}
-                actionLabel={a.id === "need-analysis" ? "View Bid" : a.id === "new-bids" ? "Details" : a.id === "welcome" ? "Get Started" : "View all"}
-                onAction={() => navigate("/bids")}
+                actionLabel={a.id === "need-analysis" ? "Review unanalyzed" : a.id === "new-bids" ? "Open bid desk" : a.id === "welcome" ? "Get started" : "View all"}
+                onAction={() => navigate(a.actionPath || "/bids")}
               />
             ))}
           </div>
+          {topQ.isPending && topBids.length === 0 && (
+            <Card className="p-4">
+              <h2 className="font-semibold text-lg text-gray-900 mb-2">Top recommended bids</h2>
+              <p className="text-sm text-gray-500 animate-pulse">Loading Go/No-Go picks…</p>
+            </Card>
+          )}
           {topBids.length > 0 && (
             <Card>
               <h2 className="font-semibold text-lg text-gray-900 mb-4 pb-2 border-b border-gray-100">
@@ -445,10 +678,25 @@ export default function Dashboard() {
                 {topBids.map((item, idx) => {
                   const b = item.bid || {};
                   const d = item.decision || {};
+                  const mongoId = b._id;
+                  const goBid = () => mongoId && navigate(`/bids/${mongoId}`);
                   return (
                     <li
                       key={b._id || idx}
-                      className="flex items-start justify-between gap-3 border-b border-gray-100 pb-2 last:border-0 last:pb-0"
+                      role={mongoId ? "button" : undefined}
+                      tabIndex={mongoId ? 0 : undefined}
+                      onClick={() => goBid()}
+                      onKeyDown={(e) => {
+                        if (!mongoId) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          goBid();
+                        }
+                      }}
+                      className={`flex items-start justify-between gap-3 border-b border-gray-100 pb-2 last:border-0 last:pb-0 ${
+                        mongoId ? "cursor-pointer rounded-lg -mx-2 px-2 hover:bg-gray-50 transition-colors" : ""
+                      }`}
+                      title={mongoId ? "Open bid details" : undefined}
                     >
                       <div className="min-w-0">
                         <p className="font-medium text-gray-900 truncate">
@@ -553,11 +801,42 @@ export default function Dashboard() {
 
         {/* Charts - vertical fixed section, full width, before Quick Stats */}
         <div className="w-full">
-          <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2 mb-2">
-            <BarChart2 className="h-5 w-5 text-primary-500" />
-            Charts
-          </h2>
-          <p className="text-sm text-gray-500 mb-4">Click a card to expand and view the chart.</p>
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+                <BarChart2 className="h-5 w-5 text-primary-500" />
+                Charts
+              </h2>
+              <p className="text-sm text-gray-500 mt-1">Click a card to expand and view the chart.</p>
+              {chartHistory[0]?.at && (
+                <p className="text-xs text-gray-500 mt-2">
+                  Last chart reset:{" "}
+                  <span className="font-medium text-gray-700">
+                    {formatDate(chartHistory[0].at, { dateTime: true })}
+                  </span>
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleResetCharts()}
+                className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-gray-200 bg-white text-gray-800 hover:bg-gray-50"
+                title="Save a snapshot to your account, collapse expanded charts, reset recent bids page, and refresh data"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset charts
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartHistoryOpen(true)}
+                className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-primary-200 bg-primary-50 text-primary-800 hover:bg-primary-100"
+              >
+                <History className="h-4 w-4" />
+                Report history
+              </button>
+            </div>
+          </div>
           <div className="flex flex-col gap-4">
               {/* Compliance breakdown */}
               <Card
@@ -733,6 +1012,14 @@ export default function Dashboard() {
             </div>
           </Card>
 
+        {topQ.isPending && topBids.length === 0 && (
+          <Card>
+            <h2 className="text-[20px] font-semibold text-[#212121] mb-2 pb-2 border-b border-[#E0E0E0]">
+              Top recommended bids (Go/No-Go)
+            </h2>
+            <p className="text-sm text-gray-500 animate-pulse py-4">Loading recommendations…</p>
+          </Card>
+        )}
         {topBids.length > 0 && (
           <Card>
             <h2 className="text-[20px] font-semibold text-[#212121] mb-4 pb-2 border-b border-[#E0E0E0]">
@@ -742,10 +1029,25 @@ export default function Dashboard() {
               {topBids.map((item, idx) => {
                 const b = item.bid || {};
                 const d = item.decision || {};
+                const mongoId = b._id;
+                const goBid = () => mongoId && navigate(`/bids/${mongoId}`);
                 return (
                   <li
                     key={b._id || idx}
-                    className="flex items-start justify-between gap-3 border-b border-[#E0E0E0] pb-2 last:border-0 last:pb-0"
+                    role={mongoId ? "button" : undefined}
+                    tabIndex={mongoId ? 0 : undefined}
+                    onClick={() => goBid()}
+                    onKeyDown={(e) => {
+                      if (!mongoId) return;
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        goBid();
+                      }
+                    }}
+                    className={`flex items-start justify-between gap-3 border-b border-[#E0E0E0] pb-2 last:border-0 last:pb-0 ${
+                      mongoId ? "cursor-pointer rounded-lg -mx-2 px-2 hover:bg-[#F5F5F5] transition-colors" : ""
+                    }`}
+                    title={mongoId ? "Open bid details" : undefined}
                   >
                     <div className="min-w-0">
                       <p className="font-medium text-[#212121] truncate">
@@ -780,6 +1082,194 @@ export default function Dashboard() {
           </Card>
         )}
       </div>
+
+      {chartHistoryOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/40"
+          role="presentation"
+          onClick={() => setChartHistoryOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="chart-history-title"
+            className="bg-white rounded-xl shadow-xl border border-gray-200 w-full max-w-lg max-h-[min(85vh,640px)] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 shrink-0">
+              <div>
+                <h2 id="chart-history-title" className="text-lg font-semibold text-gray-900">
+                  Chart reset reports
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Snapshots are saved to your account when online; if the server is unreachable, they are kept on this device only.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChartHistoryOpen(false)}
+                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1 px-5 py-4 space-y-4">
+              {chartHistory.length === 0 ? (
+                <p className="text-sm text-gray-500 text-center py-8">
+                  No resets yet. Use <strong>Reset charts</strong> to save a report to your account and refresh dashboard data.
+                </p>
+              ) : (
+                <>
+                  <div className="rounded-lg border border-primary-100 bg-primary-50/60 p-4">
+                    <p className="text-xs font-semibold text-primary-800 uppercase tracking-wide">Most recent reset</p>
+                    <p className="text-sm font-medium text-gray-900 mt-1">
+                      {formatDate(chartHistory[0].at, { dateTime: true })}
+                    </p>
+                    {chartHistory[0].stats && (
+                      <ReportSnapshotDetails stats={chartHistory[0].stats} />
+                    )}
+                  </div>
+                  {chartHistory.length > 1 && (
+                    <div>
+                      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Earlier reports</p>
+                      <ul className="space-y-3">
+                        {chartHistory.slice(1).map((entry, idx) => (
+                          <li
+                            key={`${entry.at}-${idx}`}
+                            className="rounded-lg border border-gray-100 bg-gray-50/80 p-3 text-sm"
+                          >
+                            <p className="font-medium text-gray-900">
+                              {formatDate(entry.at, { dateTime: true })}
+                            </p>
+                            {entry.stats && <ReportSnapshotDetails stats={entry.stats} compact />}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        if (!window.confirm("Clear all chart reset history from your account and this device?")) return;
+                        try {
+                          await deleteDashboardChartResets();
+                        } catch {
+                          /* still clear local */
+                        }
+                        setChartHistory([]);
+                        try {
+                          setItem(STORAGE_KEYS.DASHBOARD_CHART_RESET_HISTORY, "[]");
+                        } catch {
+                          /* ignore */
+                        }
+                      })();
+                    }}
+                    className="w-full text-sm text-red-600 hover:text-red-700 py-2"
+                  >
+                    Clear all history
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function ReportSnapshotDetails({ stats, compact }) {
+  const s = stats || {};
+  const compliance = s.compliance && typeof s.compliance === "object" ? s.compliance : {};
+  const complianceEntries = Object.entries(compliance).filter(([, v]) => Number(v) > 0);
+  const categories = Array.isArray(s.categories) ? s.categories : [];
+  const responses = s.responses && typeof s.responses === "object" ? s.responses : null;
+  const expanded = s.expandedBeforeReset;
+
+  const expandedLabel =
+    expanded === "compliance"
+      ? "Compliance breakdown"
+      : expanded === "category"
+        ? "Bids by category"
+        : expanded === "winloss"
+          ? "Response outcomes"
+          : null;
+
+  if (compact) {
+    return (
+      <p className="text-xs text-gray-600 mt-2">
+        Bids {s.totalBids ?? "—"} · Analyzed {s.analyzedCount ?? "—"}
+        {s.winRate != null ? ` · Win rate ${s.winRate}%` : ""}
+      </p>
+    );
+  }
+
+  return (
+    <dl className="mt-3 space-y-2 text-sm text-gray-700">
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>
+          <dt className="inline text-gray-500">Total bids:</dt>{" "}
+          <dd className="inline font-medium">{s.totalBids ?? "—"}</dd>
+        </span>
+        <span>
+          <dt className="inline text-gray-500">Analyzed:</dt>{" "}
+          <dd className="inline font-medium">{s.analyzedCount ?? "—"}</dd>
+        </span>
+        <span>
+          <dt className="inline text-gray-500">New (7d):</dt>{" "}
+          <dd className="inline font-medium">{s.last7Days ?? "—"}</dd>
+        </span>
+        <span>
+          <dt className="inline text-gray-500">Due this week:</dt>{" "}
+          <dd className="inline font-medium">{s.dueThisWeek ?? "—"}</dd>
+        </span>
+        {s.winRate != null && (
+          <span>
+            <dt className="inline text-gray-500">Win rate:</dt>{" "}
+            <dd className="inline font-medium">{s.winRate}%</dd>
+          </span>
+        )}
+      </div>
+      {expandedLabel && (
+        <p className="text-xs text-gray-500">
+          Expanded chart before reset: <span className="font-medium text-gray-700">{expandedLabel}</span>
+        </p>
+      )}
+      {complianceEntries.length > 0 && (
+        <div>
+          <dt className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Compliance mix</dt>
+          <dd className="mt-1 flex flex-wrap gap-2">
+            {complianceEntries.slice(0, 8).map(([name, count]) => (
+              <span key={name} className="text-xs bg-white border border-gray-200 rounded px-2 py-0.5">
+                {name || "—"}: {count}
+              </span>
+            ))}
+          </dd>
+        </div>
+      )}
+      {categories.length > 0 && (
+        <div>
+          <dt className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Top categories</dt>
+          <dd className="mt-1 text-xs text-gray-600">
+            {categories
+              .slice(0, 5)
+              .map((c) => `${c.name} (${c.count})`)
+              .join(" · ")}
+          </dd>
+        </div>
+      )}
+      {responses && (
+        <div>
+          <dt className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Responses</dt>
+          <dd className="mt-1 text-xs text-gray-600">
+            Draft {responses.draft ?? 0}, Submitted {responses.submitted ?? 0}, Won {responses.won ?? 0}, Lost{" "}
+            {responses.lost ?? 0}
+            {responses.other ? `, Other ${responses.other}` : ""}
+          </dd>
+        </div>
+      )}
+    </dl>
   );
 }

@@ -57,3 +57,19 @@ export const getTopCompetitors = async (limit = 10) => {
   const response = await API.get("/analytics/top-competitors", { params: { limit } });
   return response.data;
 };
+
+/** Dashboard chart reset reports (per user, server). */
+export const getDashboardChartResets = async (limit = 50) => {
+  const response = await API.get("/analytics/dashboard/chart-resets", { params: { limit } });
+  return response.data?.data ?? [];
+};
+
+export const postDashboardChartReset = async (stats) => {
+  const response = await API.post("/analytics/dashboard/chart-resets", { stats: stats || {} });
+  return response.data?.data ?? null;
+};
+
+export const deleteDashboardChartResets = async () => {
+  const response = await API.delete("/analytics/dashboard/chart-resets");
+  return response.data;
+};

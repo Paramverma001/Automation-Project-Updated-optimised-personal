@@ -13,11 +13,11 @@ from app.services.bid_service import list_bids
 LIMIT_PER_TYPE = 8
 
 
-async def search_bids(q: str, limit: int = LIMIT_PER_TYPE) -> List[Dict[str, Any]]:
-    """Search bids by title, keyword, bid_id."""
-    if not q or not q.strip():
+async def search_bids(q: str, organization_id: str, limit: int = LIMIT_PER_TYPE) -> List[Dict[str, Any]]:
+    """Search bids by title, keyword, bid_id (scoped to organization)."""
+    if not q or not q.strip() or not organization_id:
         return []
-    results = await list_bids(keyword=q.strip(), limit=limit)
+    results = await list_bids(keyword=q.strip(), limit=limit, organization_id=organization_id)
     return [
         {
             "type": "bid",
@@ -33,10 +33,11 @@ async def search_bids(q: str, limit: int = LIMIT_PER_TYPE) -> List[Dict[str, Any
 async def search_responses(
     q: str,
     user_id: str,
+    organization_id: str,
     limit: int = LIMIT_PER_TYPE,
 ) -> List[Dict[str, Any]]:
-    """Search responses by notes, status, or linked bid title."""
-    if not q or not user_id:
+    """Search responses by notes, status, or linked bid title (organization workspace)."""
+    if not q or not organization_id:
         return []
     coll = MongoDB.get_collection(Collections.RESPONSES)
     coll_bids = MongoDB.get_collection(Collections.RAW_BIDS)
@@ -68,7 +69,7 @@ async def search_responses(
         or_conds.append({"bid_id": {"$in": matching_bid_ids}})
 
     cursor = (
-        coll.find({"created_by": str(user_id), "$or": or_conds})
+        coll.find({"organization_id": str(organization_id), "$or": or_conds})
         .sort("updated_at", -1)
         .limit(limit)
     )
@@ -82,7 +83,7 @@ async def search_responses(
         bid_title = ""
         if bid_id:
             if bid_id not in bid_cache:
-                bid = await get_bid_by_id(bid_id)
+                bid = await get_bid_by_id(bid_id, organization_id=organization_id)
                 bid_cache[bid_id] = (bid.get("title") or bid.get("bid_title") or "") if bid else ""
             bid_title = bid_cache.get(bid_id, "")
 
@@ -183,6 +184,7 @@ def _get_quick_links(q: str) -> List[Dict[str, Any]]:
 async def global_search(
     q: str,
     user_id: str,
+    organization_id: str,
     session: AsyncSession,
 ) -> Dict[str, Any]:
     """
@@ -193,8 +195,8 @@ async def global_search(
         return {"bids": [], "responses": [], "organizations": [], "templates": [], "quick_links": []}
 
     import asyncio
-    bids_task = search_bids(q)
-    responses_task = search_responses(q, user_id)
+    bids_task = search_bids(q, organization_id)
+    responses_task = search_responses(q, user_id, organization_id)
     orgs_task = search_organizations(q, user_id, session)
     templates_task = search_templates(q)
 

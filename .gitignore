@@ -15,10 +15,11 @@ frontend/.env
 .env.local
 .env.*.local
 
-# IDE
+# IDE / local tooling
 .DS_Store
 .vscode/
 .idea/
+.cursor/
 *.swp
 *.swo
 *~

@@ -22,6 +22,8 @@ import {
 import { getProfile, updateProfile } from "../services/profileService";
 import { getOrganizations } from "../services/organisationService";
 import { usePreferences } from "../store/PreferencesContext";
+import { STORAGE_KEYS } from "../config/constants";
+import { setItem, removeItem } from "../utils/safeStorage";
 
 const TOAST_DURATION = 3000;
 const ICON_MAP = {
@@ -338,6 +340,11 @@ export default function Settings() {
     try {
       const data = await updateProfile({ default_organization_id: orgId || null });
       setProfile(data);
+      if (orgId) {
+        setItem(STORAGE_KEYS.ORGANIZATION_ID, String(orgId));
+      } else {
+        removeItem(STORAGE_KEYS.ORGANIZATION_ID);
+      }
       showToast("Default organization updated");
     } catch {
       setError("Failed to update default organization.");
@@ -350,7 +357,7 @@ export default function Settings() {
     { title: "Bids", text: "Use the search bar to find bids by keyword. Add alert keywords in Notifications to get email alerts for matching bids." },
     { title: "AI Analysis", text: "Click \"Analyze\" on a bid to get AI-powered insights and compliance check. Review before submission." },
     { title: "Responses", text: "Complete each step (Compliance, Technical, Financial, Documents) before submission. Add vendor quotes for better comparison." },
-    { title: "Organizations", text: "Set a default organization for new bids and responses. Create one in Organizations if you don't have any." },
+    { title: "Organizations", text: "Optional: create an organization for a shared team workspace. Without one, your data stays in a private workspace only you can see." },
     { title: "Reports", text: "Export bid summaries to Excel from the Reports page. Filter by keyword for targeted reports." },
   ];
 
@@ -459,7 +466,7 @@ export default function Settings() {
               <div>
                 <h2 className="text-lg font-semibold text-gray-900">Default Organization</h2>
                 <p className="text-sm text-gray-500 mt-0.5">
-                  Set your default organization for new bids and responses.
+                  Optional: pick a default organization for team bids and responses. Leave empty to keep a private-only workspace.
                 </p>
               </div>
             </div>

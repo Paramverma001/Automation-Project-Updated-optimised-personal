@@ -12,10 +12,18 @@ import {
   Rocket,
   Info,
   CheckCircle2,
+  FolderOpen,
+  FileText,
+  Send,
+  Building2,
+  Settings,
+  User,
+  LayoutGrid,
 } from "lucide-react";
 import Card from "../components/ui/Card";
 import {
   HELP_LINKS,
+  HELP_APP_LINKS,
   FAQS,
   STATUS_GUIDE,
   GETTING_STARTED,
@@ -26,6 +34,12 @@ const ICON_MAP = {
   UserPlus,
   Store,
   HelpCircle,
+  FolderOpen,
+  FileText,
+  Send,
+  Building2,
+  Settings,
+  User,
 };
 
 function FaqItem({ item, isOpen, onToggle }) {
@@ -127,13 +141,14 @@ export default function Help() {
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-white">Help & Support</h1>
               <p className="text-primary-100 mt-1 text-sm">
-                Documentation, FAQs, and resources for the GeM Bid Automation platform.
+                Documentation, FAQs, quick links, and resources—including tender documents, organizations, and responses.
               </p>
             </div>
           </div>
           <nav className="flex flex-wrap gap-2 sm:justify-end">
             {[
               { id: "external-resources", label: "Resources" },
+              { id: "quick-links", label: "Quick links" },
               { id: "getting-started", label: "Getting Started" },
               { id: "faqs", label: "FAQs" },
               { id: "status-guide", label: "Status Guide" },
@@ -162,6 +177,24 @@ export default function Help() {
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {externalLinks.map((item) => (
+            <LinkCard key={item.id} item={item} navigate={navigate} />
+          ))}
+        </div>
+      </section>
+
+      {/* In-app quick links */}
+      <section id="quick-links">
+        <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-100 text-violet-600">
+            <LayoutGrid className="h-4 w-4" />
+          </span>
+          Quick links
+        </h2>
+        <p className="text-sm text-gray-600 mb-4">
+          Jump to the main areas of the app: tender document vault, bids, responses, organization, settings, and profile.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {HELP_APP_LINKS.map((item) => (
             <LinkCard key={item.id} item={item} navigate={navigate} />
           ))}
         </div>
@@ -199,7 +232,8 @@ export default function Help() {
           Frequently Asked Questions
         </h2>
         <p className="text-sm text-gray-600 mb-6">
-          Find answers to common questions about bids, analysis, responses, and more.
+          Find answers about bids, AI analysis, the tender document vault, applying to tenders, organizations, responses,
+          exports, analytics, and notifications.
         </p>
         <div className="divide-y divide-gray-100">
           {FAQS.map((item) => (
@@ -268,6 +302,13 @@ export default function Help() {
           .
         </p>
         <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => navigate("/tender-documents")}
+            className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-lg text-sm font-medium hover:from-emerald-600 hover:to-emerald-700 shadow-md hover:shadow-lg transition-all"
+          >
+            Tender documents
+          </button>
           <button
             type="button"
             onClick={() => navigate("/settings")}

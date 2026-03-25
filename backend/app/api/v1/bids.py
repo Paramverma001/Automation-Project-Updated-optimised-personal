@@ -27,11 +27,15 @@ from app.services.notification_service import create_notification
 from app.database import MongoDB, Collections
 from app.config import settings
 from app.api.v1.auth import current_active_user
+from app.api.deps.organization import get_active_organization_id
 from app.models.user import User
 from app.agents.writer_agent import generate_bid_docx, generate_bid_pdf, generate_compliance_excel
 from app.services.storage_service import get_local_pdf_path, get_s3_presigned_url
 from app.services.analytics_service import get_price_comparison_for_bid
+from app.services.cache_service import invalidate_dashboard_cache
 from app.rate_limit import check_ai_rate_limit
+from app.services.document_readiness_service import compute_document_readiness
+from app.services import tender_vault_service as vault_svc
 
 router = APIRouter(prefix="/bids", tags=["Bids"])
 
@@ -47,6 +51,7 @@ class SearchResponse(BaseModel):
     stored: int
     analyzed: int
     bid_numbers: Optional[List[str]] = None
+    stored_bid_ids: Optional[List[str]] = None
 
 
 class CrawlConfigRequest(BaseModel):
@@ -58,28 +63,44 @@ class CrawlConfigRequest(BaseModel):
 async def search_bids(
     body: SearchRequest,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ) -> Dict[str, Any]:
     """
     Live fetch from GeM for keyword, store in MongoDB. Fresh session per request = no expiry.
     For scalable flow: use scheduled crawl + GET /bids (search from MongoDB).
     """
     try:
-        result = await fetch_and_store_bids(keyword=body.keyword, max_pages=body.max_pages)
+        result = await fetch_and_store_bids(
+            keyword=body.keyword,
+            max_pages=body.max_pages,
+            organization_ids_to_tag=[active_org_id],
+        )
         stored = result.get("stored", 0)
         if stored > 0:
+            from urllib.parse import quote
+
             keyword = result.get("keyword", body.keyword)
             bid_numbers = result.get("bid_numbers", [])
+            stored_ids = result.get("stored_bid_ids") or []
             bid_list = ", ".join(bid_numbers[:10])
             if len(bid_numbers) > 10:
                 bid_list += f" (+{len(bid_numbers) - 10} more)"
             body_text = f"Keyword: {keyword}\n{stored} new bid(s) fetched.\nBid numbers: {bid_list or 'N/A'}"
+            q = quote(keyword or "", safe="")
+            if stored_ids:
+                primary = str(stored_ids[0])
+                link = f"/bids/{primary}?from=fetch"
+                body_text += "\nTap to open the first new bid in your workspace."
+            else:
+                link = f"/bids?q={q}" if q else "/bids"
             await create_notification(
                 user_id=str(current_user.id),
                 title="New bids fetched",
                 body=body_text,
                 notification_type="info",
-                link="/bids",
+                link=link,
             )
+        await invalidate_dashboard_cache(active_org_id)
         return result
     except Exception as e:
         err_msg = str(e)
@@ -95,24 +116,33 @@ async def get_bids(
     keyword: Optional[str] = None,
     limit: int = 50,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """List stored bids from MongoDB (from scheduled crawl or live fetch)."""
-    return await list_bids(keyword=keyword, limit=max(1, min(limit, 200)))
+    return await list_bids(
+        keyword=keyword,
+        limit=max(1, min(limit, 200)),
+        organization_id=active_org_id,
+    )
 
 
 @router.get("/crawl-config", include_in_schema=True)
-async def get_crawl_config_api(current_user: User = Depends(current_active_user)):
+async def get_crawl_config_api(
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get configured keywords for scheduled crawl (per doc Module 3)."""
-    return await get_crawl_config()
+    return await get_crawl_config(active_org_id)
 
 
 @router.put("/crawl-config")
 async def put_crawl_config_api(
     body: CrawlConfigRequest,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Update keywords for scheduled crawl. Celery runs hourly."""
-    await update_crawl_config(keywords=body.keywords, max_pages=body.max_pages)
+    await update_crawl_config(keywords=body.keywords, max_pages=body.max_pages, organization_id=active_org_id)
     return {"keywords": body.keywords, "max_pages": body.max_pages}
 
 
@@ -130,10 +160,13 @@ async def debug_gem_response(
 
 
 @router.post("/crawl-now")
-async def crawl_now_api(current_user: User = Depends(current_active_user)):
+async def crawl_now_api(
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Trigger scheduled crawl immediately (runs in background)."""
     user_id = str(current_user.id) if current_user.id else None
-    task_id = await trigger_crawl(user_id=user_id)
+    task_id = await trigger_crawl(user_id=user_id, organization_ids_to_tag=[active_org_id])
     return {"task_id": task_id, "message": "Crawl started. Check bids in a few minutes."}
 
 
@@ -142,17 +175,22 @@ async def get_top_recommended(
     limit: int = 3,
     days: int = 7,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Top-N recommended bids to pursue in the recent period."""
     limit = max(1, min(limit, 10))
     days = max(0, min(days, 60))
-    return await get_top_recommended_bids(limit=limit, days=days)
+    return await get_top_recommended_bids(limit=limit, days=days, organization_id=active_org_id)
 
 
 @router.get("/{bid_id}")
-async def get_bid(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_bid(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get single bid by ID."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     return bid
@@ -163,9 +201,10 @@ async def get_similar_bids(
     bid_id: str,
     limit: int = 5,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Find bids similar to this one using vector similarity (Qdrant + OpenAI embeddings)."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     from app.services.vector_service import find_similar_bids as vector_find
@@ -174,7 +213,7 @@ async def get_similar_bids(
         return []
     results = []
     for item in similar_ids:
-        similar_bid = await get_bid_by_id(item["bid_id"])
+        similar_bid = await get_bid_by_id(item["bid_id"], organization_id=active_org_id)
         if similar_bid:
             results.append({**similar_bid, "similarity_score": item["score"]})
     return results
@@ -189,30 +228,39 @@ async def patch_bid(
     bid_id: str,
     body: PatchBidBody,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Update bid (e.g. mark analysis as reviewed)."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     if body.analysis_reviewed is True:
-        await set_analysis_reviewed(bid_id)
-        return await get_bid_by_id(bid_id)
+        await set_analysis_reviewed(bid_id, organization_id=active_org_id)
+        return await get_bid_by_id(bid_id, organization_id=active_org_id)
     raise HTTPException(status_code=400, detail="No valid update")
 
 
 @router.get("/{bid_id}/price-comparison")
-async def get_bid_price_comparison(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_bid_price_comparison(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Market price comparison for this bid (GeM = bid value, other sites = placeholders)."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
-    return get_price_comparison_for_bid(bid)
+    return await get_price_comparison_for_bid(bid)
 
 
 @router.get("/{bid_id}/pdf-url")
-async def get_bid_pdf_url(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_bid_pdf_url(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get PDF URL for bid. For S3: presigned URL. For local: API path."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     path = bid.get("pdf_stored_path")
@@ -233,6 +281,7 @@ async def analyze_bid(
     request: Request,
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Run Analyzer + Compliance agents for this bid. Rate-limited to protect AI billing."""
     import logging
@@ -247,7 +296,7 @@ async def analyze_bid(
             detail="AI analysis is not configured. Set OPENAI_API_KEY in backend/.env and restart the server.",
         )
     try:
-        result = await run_analyze_for_bid(bid_id)
+        result = await run_analyze_for_bid(bid_id, organization_id=active_org_id)
     except Exception as e:
         log.exception("Analyze failed for bid %s", bid_id)
         err_msg = str(e)
@@ -271,13 +320,18 @@ async def analyze_bid(
             )
     except Exception:
         pass
+    await invalidate_dashboard_cache(active_org_id)
     return result
 
 
 @router.get("/{bid_id}/analysis")
-async def get_bid_analysis(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_bid_analysis(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get AI analysis for bid. Returns empty structure when not yet analyzed."""
-    doc = await get_bid_doc(bid_id)
+    doc = await get_bid_doc(bid_id, organization_id=active_org_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
     if not doc.get("ai_analysis"):
@@ -286,9 +340,13 @@ async def get_bid_analysis(bid_id: str, current_user: User = Depends(current_act
 
 
 @router.get("/{bid_id}/requirements")
-async def get_bid_requirements(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_bid_requirements(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get extracted requirements from analysis."""
-    doc = await get_bid_doc(bid_id)
+    doc = await get_bid_doc(bid_id, organization_id=active_org_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
     if not doc.get("ai_analysis"):
@@ -296,10 +354,33 @@ async def get_bid_requirements(bid_id: str, current_user: User = Depends(current
     return {"key_requirements": doc["ai_analysis"].get("key_requirements", [])}
 
 
+@router.get("/{bid_id}/document-readiness")
+async def get_bid_document_readiness(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
+    """
+    Compare AI analysis + compliance + tender text signals to tender vault uploads.
+    Indicative only—not a legal checklist.
+    """
+    doc = await get_bid_doc(bid_id, organization_id=active_org_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Bid not found")
+    uid = str(current_user.id) if current_user.id else ""
+    vault_rows = await vault_svc.list_vault_documents(uid, active_org_id)
+    payload = compute_document_readiness(doc, vault_rows)
+    return {"data": payload}
+
+
 @router.get("/{bid_id}/compliance-checklist")
-async def get_compliance_checklist(bid_id: str, current_user: User = Depends(current_active_user)):
+async def get_compliance_checklist(
+    bid_id: str,
+    current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
+):
     """Get compliance status and checklist (per doc)."""
-    doc = await get_bid_doc(bid_id)
+    doc = await get_bid_doc(bid_id, organization_id=active_org_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
     comp = doc.get("compliance", {}) or {}
@@ -314,10 +395,11 @@ async def get_compliance_checklist(bid_id: str, current_user: User = Depends(cur
 async def export_bid_docx(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Export bid + analysis as DOCX (Phase 3 Writer Agent)."""
     try:
-        doc = await get_bid_doc(bid_id)
+        doc = await get_bid_doc(bid_id, organization_id=active_org_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -341,10 +423,11 @@ async def export_bid_docx(
 async def export_bid_pdf(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Export bid + analysis as PDF (Phase 3 Writer Agent)."""
     try:
-        doc = await get_bid_doc(bid_id)
+        doc = await get_bid_doc(bid_id, organization_id=active_org_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -369,17 +452,19 @@ async def export_bid_pdf(
 async def get_bid_responses(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """List responses for this bid (Phase 4)."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
-    return await list_responses_for_bid(bid_id)
+    return await list_responses_for_bid(bid_id, organization_id=active_org_id)
 
 
 class CreateResponseBody(BaseModel):
     status: Optional[str] = "draft"
     notes: Optional[str] = ""
+    vault_document_ids: Optional[List[str]] = None
 
 
 @router.post("/{bid_id}/responses")
@@ -387,14 +472,20 @@ async def post_bid_response(
     bid_id: str,
     body: CreateResponseBody,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Create a new response for this bid (Phase 4)."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     try:
         user_id = str(current_user.id) if current_user.id else None
-        r = await svc_create_response(bid_id, user_id or "", body.model_dump())
+        r = await svc_create_response(
+            bid_id,
+            user_id or "",
+            active_org_id,
+            body.model_dump(),
+        )
         # Notifications are best-effort – do not break response creation if they fail
         try:
             if user_id:
@@ -425,13 +516,14 @@ async def decide_bid(
     request: Request,
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Run Go/No-Go decision agent for this bid. Rate-limited to protect AI billing."""
     client = request.client.host if request.client else "unknown"
     if not check_ai_rate_limit(client, "decision"):
         raise HTTPException(status_code=429, detail="Too many decision requests. Try again in a minute.")
     try:
-        result = await run_decision_for_bid(bid_id)
+        result = await run_decision_for_bid(bid_id, organization_id=active_org_id)
     except Exception as e:
         import logging
         logging.getLogger(__name__).exception("Decision failed for bid %s", bid_id)
@@ -459,14 +551,15 @@ async def decide_bid(
 async def get_bid_decision_api(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """
     Get stored Go/No-Go decision for a bid, if any. Returns null decision when not yet evaluated.
     """
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=active_org_id)
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
-    result = await get_decision_for_bid(bid_id)
+    result = await get_decision_for_bid(bid_id, organization_id=active_org_id)
     if not result:
         return {"bid_id": bid_id, "decision": None}
     return result
@@ -476,10 +569,11 @@ async def get_bid_decision_api(
 async def export_bid_excel(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """Export bid compliance sheet as Excel (Phase 4)."""
     try:
-        doc = await get_bid_doc(bid_id)
+        doc = await get_bid_doc(bid_id, organization_id=active_org_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Bid not found")
         bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}
@@ -503,10 +597,11 @@ async def export_bid_excel(
 async def export_vendor_pack(
     bid_id: str,
     current_user: User = Depends(current_active_user),
+    active_org_id: str = Depends(get_active_organization_id),
 ):
     """One-click vendor pack: ZIP with Word + Excel (all details). Full automation for vendor."""
     import zipfile
-    doc = await get_bid_doc(bid_id)
+    doc = await get_bid_doc(bid_id, organization_id=active_org_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Bid not found")
     bid = {k: v for k, v in doc.items() if k not in ("_id", "ai_analysis", "compliance")}

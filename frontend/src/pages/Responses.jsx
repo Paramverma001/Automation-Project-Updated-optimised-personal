@@ -25,6 +25,7 @@ import Card from "../components/ui/Card";
 import HelpTip from "../components/ui/HelpTip";
 import { useResponses } from "../store/ResponseContext";
 import { usePreferences } from "../store/PreferencesContext";
+import * as tenderVaultService from "../services/tenderVaultService";
 
 const STEPS = [
   { id: "compliance", label: "Compliance", icon: ShieldCheck },
@@ -471,6 +472,46 @@ export default function Responses() {
                 </div>
                 <span className="px-3 py-1 rounded-lg text-xs font-medium bg-gray-100 text-gray-700 capitalize">{currentResponse.status}</span>
               </div>
+
+              {Array.isArray(currentResponse.tender_attachments) &&
+                currentResponse.tender_attachments.length > 0 && (
+                  <Card className="p-4">
+                    <h3 className="text-sm font-semibold text-gray-900 mb-2">Tender application attachments</h3>
+                    <p className="text-xs text-gray-500 mb-3">
+                      Copies stored when you applied from your tender document vault.
+                    </p>
+                    <ul className="space-y-2">
+                      {currentResponse.tender_attachments.map((a, i) => (
+                        <li
+                          key={`${a.response_attachment_path || i}-${i}`}
+                          className="flex items-center justify-between gap-2 text-sm"
+                        >
+                          <span className="text-gray-700 truncate min-w-0">
+                            {a.original_filename || "File"}
+                            {a.category ? (
+                              <span className="text-gray-400 text-xs ml-1">({a.category})</span>
+                            ) : null}
+                          </span>
+                          {a.response_attachment_path ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                tenderVaultService.downloadResponseTenderAttachment(
+                                  a.response_attachment_path,
+                                  a.original_filename
+                                )
+                              }
+                              className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:text-primary-700"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Download
+                            </button>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                )}
 
               {/* Stepper */}
               <Card className="p-5">

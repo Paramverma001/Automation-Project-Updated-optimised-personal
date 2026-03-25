@@ -11,6 +11,7 @@ from bson import ObjectId
 
 from app.database import MongoDB, Collections
 from app.services.bid_service import get_bid_by_id
+from app.services.tender_vault_service import attach_vault_to_response
 from app.agents.writer_agent import generate_bid_docx, generate_compliance_excel
 
 logger = logging.getLogger(__name__)
@@ -44,45 +45,66 @@ def _serialize_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
 async def create_response(
     bid_id: str,
     created_by_id: str,
+    organization_id: str,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Create a new response for a bid. Returns created response."""
-    bid = await get_bid_by_id(bid_id)
+    bid = await get_bid_by_id(bid_id, organization_id=organization_id)
     if not bid:
         raise ValueError("Bid not found")
-    payload = payload or {}
+    pl = dict(payload or {})
+    vault_raw = pl.pop("vault_document_ids", None)
+    vault_ids: List[str] = []
+    if isinstance(vault_raw, list):
+        vault_ids = [str(x).strip() for x in vault_raw if x and str(x).strip()]
+
     coll = MongoDB.get_collection(Collections.RESPONSES)
     now = datetime.now(timezone.utc)
     doc = {
         "bid_id": bid_id,
         "created_by": created_by_id,
-        "status": payload.get("status", "draft"),
-        "notes": payload.get("notes", ""),
+        "organization_id": str(organization_id),
+        "status": pl.get("status", "draft"),
+        "notes": pl.get("notes", ""),
         "vendor_quotes": [],
         "final_pricing": None,
         "compliance_check_at": None,
         "compliance_result": None,
         "documents": [],
+        "tender_attachments": [],
         "created_at": now,
         "updated_at": now,
     }
     r = await coll.insert_one(doc)
-    doc["_id"] = r.inserted_id
-    return _serialize_doc(doc)
+    rid = r.inserted_id
+    if vault_ids:
+        attachments = await attach_vault_to_response(
+            vault_ids,
+            str(created_by_id),
+            str(organization_id),
+            str(rid),
+        )
+        if attachments:
+            await coll.update_one({"_id": rid}, {"$set": {"tender_attachments": attachments}})
+    saved = await coll.find_one({"_id": rid})
+    return _serialize_doc(saved) if saved else _serialize_doc({**doc, "_id": rid})
 
 
 async def list_responses(
     skip: int = 0,
     limit: int = 20,
     status: Optional[str] = None,
+    organization_id: Optional[str] = None,
     user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """List responses with optional status filter and user filter."""
+    """List responses with optional status filter; scoped by organization when provided."""
     coll = MongoDB.get_collection(Collections.RESPONSES)
-    q = {}
+    q: Dict[str, Any] = {}
     if status and status.strip():
         q["status"] = status.strip()
-    if user_id:
+    if organization_id:
+        q["organization_id"] = str(organization_id)
+    elif user_id:
         q["created_by"] = str(user_id)
     total = await coll.count_documents(q)
     cursor = coll.find(q).sort("updated_at", -1).skip(skip).limit(limit)
@@ -90,10 +112,10 @@ async def list_responses(
     return {"data": items, "meta": {"total": total, "skip": skip, "limit": limit}}
 
 
-async def list_responses_for_bid(bid_id: str) -> Dict[str, Any]:
-    """List all responses for a given bid."""
+async def list_responses_for_bid(bid_id: str, organization_id: str) -> Dict[str, Any]:
+    """List all responses for a given bid within the organization workspace."""
     coll = MongoDB.get_collection(Collections.RESPONSES)
-    cursor = coll.find({"bid_id": bid_id}).sort("created_at", -1)
+    cursor = coll.find({"bid_id": bid_id, "organization_id": str(organization_id)}).sort("created_at", -1)
     items = [_serialize_doc(d) async for d in cursor]
     return {"data": items}
 
@@ -228,13 +250,16 @@ async def check_compliance(response_id: str) -> Optional[Dict[str, Any]]:
     if not resp:
         return None
     bid_id = resp.get("bid_id")
-    bid = await get_bid_by_id(bid_id)
+    org_id = resp.get("organization_id")
+    bid = await get_bid_by_id(bid_id, organization_id=org_id) if org_id else await get_bid_by_id(bid_id)
     if not bid:
         return None
-    from app.database import MongoDB, Collections
     raw_coll = MongoDB.get_collection(Collections.RAW_BIDS)
     try:
-        raw_doc = await raw_coll.find_one({"_id": ObjectId(bid_id)})
+        raw_q: Dict[str, Any] = {"_id": ObjectId(bid_id)}
+        if org_id:
+            raw_q["organization_ids"] = str(org_id)
+        raw_doc = await raw_coll.find_one(raw_q)
     except Exception:
         return None
     compliance = (raw_doc or {}).get("compliance") or {}
@@ -266,11 +291,14 @@ async def get_compliance_report(response_id: str) -> Optional[Dict[str, Any]]:
 # ---------- Document generation (reuse writer_agent) ----------
 
 
-async def _get_bid_analysis_compliance(bid_id: str) -> tuple:
+async def _get_bid_analysis_compliance(bid_id: str, organization_id: Optional[str] = None) -> tuple:
     """Fetch bid doc with analysis and compliance from raw_bids."""
     coll = MongoDB.get_collection(Collections.RAW_BIDS)
     try:
-        doc = await coll.find_one({"_id": ObjectId(bid_id)})
+        q: Dict[str, Any] = {"_id": ObjectId(bid_id)}
+        if organization_id:
+            q["organization_ids"] = str(organization_id)
+        doc = await coll.find_one(q)
     except Exception:
         return {}, {}, {}
     if not doc:
@@ -284,7 +312,10 @@ async def generate_technical_bid_doc(response_id: str) -> Optional[bytes]:
     resp = await get_response_by_id(response_id)
     if not resp:
         return None
-    bid, analysis, compliance = await _get_bid_analysis_compliance(resp["bid_id"])
+    bid, analysis, compliance = await _get_bid_analysis_compliance(
+        resp["bid_id"],
+        organization_id=resp.get("organization_id"),
+    )
     if not bid:
         return None
     return generate_bid_docx(bid, analysis, compliance)
@@ -295,7 +326,10 @@ async def generate_compliance_excel_for_response(response_id: str) -> Optional[b
     resp = await get_response_by_id(response_id)
     if not resp:
         return None
-    bid, analysis, compliance = await _get_bid_analysis_compliance(resp["bid_id"])
+    bid, analysis, compliance = await _get_bid_analysis_compliance(
+        resp["bid_id"],
+        organization_id=resp.get("organization_id"),
+    )
     if not bid:
         return None
     return generate_compliance_excel(bid, analysis, compliance)

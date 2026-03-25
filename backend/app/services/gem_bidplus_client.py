@@ -10,6 +10,7 @@ import httpx
 from playwright.async_api import async_playwright
 
 from app.config import settings
+from app.services.http_client import httpx_client_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,8 @@ async def _get_session_cookies_and_csrf() -> tuple[Dict[str, str], str]:
         try:
             await page.goto(f"{GEM_BIDPLUS_URL}/all-bids", wait_until="domcontentloaded", timeout=30000)
             await page.wait_for_load_state("networkidle", timeout=20000)
-            await asyncio.sleep(4)
+            wait_sec = float(getattr(settings, "GEM_SCRAPER_COOKIE_WAIT_SEC", 2.0) or 2.0)
+            await asyncio.sleep(min(max(wait_sec, 0.5), 8.0))
             cookies = await context.cookies()
             cookie_str = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
             csrf = ""
@@ -191,8 +193,8 @@ async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> L
         page.on("response", handle_response)
         try:
             await page.goto(f"{GEM_BIDPLUS_URL}/all-bids", wait_until="domcontentloaded", timeout=60000)
-            await page.wait_for_load_state("networkidle", timeout=30000)
-            await asyncio.sleep(3)
+            await page.wait_for_load_state("networkidle", timeout=25000)
+            await asyncio.sleep(2)
             search_selectors = [
                 'input[name="searchBid"]',
                 'input[id="searchBid"]',
@@ -230,7 +232,7 @@ async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> L
             else:
                 if search_input:
                     await search_input.press("Enter")
-            await asyncio.sleep(8)
+            await asyncio.sleep(5)
             for data in captured:
                 bids = _extract_bids_from_response(data)
                 if bids:
@@ -240,7 +242,7 @@ async def _fetch_via_page_interaction(keyword: str = "", page_num: int = 1) -> L
                 next_btn = await page.query_selector('a:has-text("Next"), button:has-text("Next"), .pagination a')
                 if next_btn:
                     await next_btn.click()
-                    await asyncio.sleep(4)
+                    await asyncio.sleep(3)
                     for data in captured:
                         bids = _extract_bids_from_response(data)
                         if bids:
@@ -294,45 +296,71 @@ async def _scrape_bids_from_table(page) -> List[Dict[str, Any]]:
         return []
 
 
+async def _fetch_bids_via_post(
+    keyword: str = "",
+    page_num: int = 1,
+    headers: Optional[Dict[str, str]] = None,
+    csrf: str = "",
+    bid_status: str = "ongoing_bids",
+    sort: str = "Bid-End-Date-Oldest",
+) -> List[Dict[str, Any]]:
+    """Single all-bids-data POST using an existing Cookie/CSRF session (no browser)."""
+    headers = dict(headers or {})
+    if not headers.get("Cookie") and not (csrf or "").strip():
+        return []
+    try:
+        payload_obj: Dict[str, Any] = {
+            "param": {"searchBid": keyword, "searchType": "fullText"},
+            "filter": {
+                "bidStatusType": bid_status,
+                "byType": "all",
+                "highBidValue": "",
+                "byEndDate": {"from": "", "to": ""},
+                "sort": sort,
+            },
+        }
+        if page_num > 1:
+            payload_obj["page"] = page_num
+        payload_encoded = urlencode({"payload": json.dumps(payload_obj)})
+        body = f"{payload_encoded}&csrf_bd_gem_nk={csrf}" if csrf else payload_encoded
+        req_headers = {**GEM_HEADERS, **headers}
+        async with httpx.AsyncClient(**httpx_client_kwargs({"timeout": 90.0})) as client:
+            resp = await client.post(GEM_ALL_BIDS_DATA_URL, headers=req_headers, content=body)
+            resp.raise_for_status()
+            data = resp.json()
+        bids = _extract_bids_from_response(data)
+        if bids:
+            logger.info("Fetched %d bids via POST page=%s keyword=%r", len(bids), page_num, keyword)
+        return bids
+    except Exception as e:
+        logger.warning("GeM POST page %s failed: %s", page_num, e)
+        return []
+
+
 async def fetch_bids_from_gem(
     keyword: str = "",
     page_num: int = 1,
     bid_status: str = "ongoing_bids",
     sort: str = "Bid-End-Date-Oldest",
 ) -> List[Dict[str, Any]]:
-    # Try direct POST first (faster, more reliable than full page interaction)
+    """One page: one Playwright session + POST, or full page fallback."""
     try:
         headers, csrf = await _get_session_cookies_and_csrf()
-        if csrf or headers.get("Cookie"):
-            payload_obj: Dict[str, Any] = {
-                "param": {"searchBid": keyword, "searchType": "fullText"},
-                "filter": {
-                    "bidStatusType": bid_status,
-                    "byType": "all",
-                    "highBidValue": "",
-                    "byEndDate": {"from": "", "to": ""},
-                    "sort": sort,
-                },
-            }
-            if page_num > 1:
-                payload_obj["page"] = page_num
-            payload_encoded = urlencode({"payload": json.dumps(payload_obj)})
-            body = f"{payload_encoded}&csrf_bd_gem_nk={csrf}" if csrf else payload_encoded
-            async with httpx.AsyncClient(timeout=90.0, follow_redirects=True) as client:
-                resp = await client.post(GEM_ALL_BIDS_DATA_URL, headers=headers, content=body)
-                resp.raise_for_status()
-                data = resp.json()
-            bids = _extract_bids_from_response(data)
-            if bids:
-                logger.info("Fetched %d bids via direct POST (keyword=%r)", len(bids), keyword)
-                return bids
+        bids = await _fetch_bids_via_post(
+            keyword=keyword,
+            page_num=page_num,
+            headers=headers,
+            csrf=csrf,
+            bid_status=bid_status,
+            sort=sort,
+        )
+        if bids:
+            return bids
     except Exception as e:
-        logger.warning("Direct POST failed: %s", e)
+        logger.warning("Direct POST path failed: %s", e)
 
-    # Fallback: page interaction
     logger.info("Trying page interaction for keyword=%r", keyword)
-    bids = await _fetch_via_page_interaction(keyword=keyword, page_num=page_num)
-    return bids
+    return await _fetch_via_page_interaction(keyword=keyword, page_num=page_num)
 
 
 async def fetch_gem_raw_debug(keyword: str = "laptop", page_num: int = 1) -> Dict[str, Any]:
@@ -356,7 +384,7 @@ async def fetch_gem_raw_debug(keyword: str = "laptop", page_num: int = 1) -> Dic
     payload_encoded = urlencode({"payload": json.dumps(payload_obj)})
     body = f"{payload_encoded}&csrf_bd_gem_nk={csrf}"
 
-    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(**httpx_client_kwargs({"timeout": 60.0})) as client:
         resp = await client.post(GEM_ALL_BIDS_DATA_URL, headers=headers, content=body)
         resp.raise_for_status()
         data = resp.json()
@@ -381,11 +409,32 @@ async def fetch_gem_raw_debug(keyword: str = "laptop", page_num: int = 1) -> Dic
 
 
 async def fetch_all_bids_paginated(keyword: str = "", max_pages: int = 5) -> List[Dict[str, Any]]:
+    """
+    Multi-page fetch: **one** Playwright session, then HTTP POST for each page.
+    Avoids launching a browser per page (was the main production bottleneck).
+    """
     all_bids: List[Dict[str, Any]] = []
     seen_ids: set = set()
+    max_pages = max(1, min(int(max_pages or 1), 10))
+
+    headers: Dict[str, str] = {}
+    csrf = ""
+    try:
+        headers, csrf = await _get_session_cookies_and_csrf()
+    except Exception as e:
+        logger.warning("GeM session bootstrap failed: %s", e)
+
+    post_ready = bool(headers.get("Cookie") or (csrf or "").strip())
+    tried_browser_fallback = False
 
     for page in range(1, max_pages + 1):
-        bids = await fetch_bids_from_gem(keyword=keyword, page_num=page)
+        bids: List[Dict[str, Any]] = []
+        if post_ready:
+            bids = await _fetch_bids_via_post(keyword=keyword, page_num=page, headers=headers, csrf=csrf)
+        if not bids and page == 1 and not tried_browser_fallback:
+            logger.info("POST returned no bids on page 1; falling back to browser interaction once")
+            bids = await _fetch_via_page_interaction(keyword=keyword, page_num=page)
+            tried_browser_fallback = True
         if not bids:
             break
         for b in bids:

@@ -12,7 +12,8 @@ from typing import List, Optional
 from app.celery_app import celery_app
 from app.services.gem_bidplus_client import fetch_all_bids_paginated
 from app.services.bid_service import store_raw_bids
-from app.database import MongoDB
+from app.database import MongoDB, async_session_maker
+from app.services.organization_service import OrganizationService
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,17 @@ def _get_crawl_config() -> tuple:
     return asyncio.run(_get_crawl_config_async())
 
 
+async def _resolve_org_tags(explicit: Optional[List[str]]) -> Optional[List[str]]:
+    if explicit is not None:
+        return explicit if explicit else None
+    async with async_session_maker() as session:
+        svc = OrganizationService(session)
+        ids = await svc.list_all_organization_ids()
+        return ids or None
+
+
 @celery_app.task(bind=True, max_retries=3)
-def scrape_gem_scheduled(self, user_id: Optional[str] = None):
+def scrape_gem_scheduled(self, user_id: Optional[str] = None, organization_ids_to_tag: Optional[List[str]] = None):
     """
     Scheduled task (runs every 2 hours).
     1. Full scrape: all ongoing bids (no keyword), skip existing
@@ -50,12 +60,20 @@ def scrape_gem_scheduled(self, user_id: Optional[str] = None):
     """
     try:
         keywords, max_pages, full_pages = _get_crawl_config()
+        org_tags = asyncio.run(_resolve_org_tags(organization_ids_to_tag))
         total_stored = 0
 
         # 1. Full scrape – all ongoing bids, upsert (skip existing)
         try:
             bids = asyncio.run(fetch_all_bids_paginated(keyword="", max_pages=full_pages))
-            ids = asyncio.run(store_raw_bids(bids, keyword="", skip_existing=True))
+            ids = asyncio.run(
+                store_raw_bids(
+                    bids,
+                    keyword="",
+                    skip_existing=True,
+                    organization_ids_to_tag=org_tags,
+                )
+            )
             total_stored += len(ids)
             logger.info(f"Scheduled full scrape: {len(ids)} bids (new/updated)")
         except Exception as e:
@@ -67,7 +85,14 @@ def scrape_gem_scheduled(self, user_id: Optional[str] = None):
                 continue
             try:
                 bids = asyncio.run(fetch_all_bids_paginated(keyword=keyword.strip(), max_pages=max_pages))
-                ids = asyncio.run(store_raw_bids(bids, keyword=keyword.strip(), skip_existing=True))
+                ids = asyncio.run(
+                    store_raw_bids(
+                        bids,
+                        keyword=keyword.strip(),
+                        skip_existing=True,
+                        organization_ids_to_tag=org_tags,
+                    )
+                )
                 total_stored += len(ids)
                 logger.info(f"Scheduled crawl: keyword={keyword!r}, stored={len(ids)}")
             except Exception as e:

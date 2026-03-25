@@ -96,6 +96,11 @@ class OrganizationService:
         
         return True
 
+    async def list_all_organization_ids(self) -> List[str]:
+        """All organization primary keys (for tagging scheduled crawls to every tenant)."""
+        result = await self.session.execute(select(Organization.id))
+        return [str(row[0]) for row in result.all()]
+
     async def check_user_permission(
         self, user_id: uuid.UUID, org_id: str, required_roles: List[MemberRole] = None
     ) -> bool:

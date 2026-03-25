@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
   FileText,
@@ -29,19 +30,23 @@ import {
   FileText as FileExcel,
   XCircle,
   Trash2,
+  Layers,
+  Info,
 } from "lucide-react";
 import Card from "../components/ui/Card";
+import { TableSkeleton } from "../components/ui/PageSkeleton";
 import StatusBadge from "../components/ui/StatusBadge";
 import HelpTip from "../components/ui/HelpTip";
 import DeadlineTimer from "../components/ui/DeadlineTimer";
+import BidDocumentCompatibilityPanel from "../components/bid/BidDocumentCompatibilityPanel";
 import API from "../services/api";
-import { useResponses } from "../store/ResponseContext";
 import { usePreferences } from "../store/PreferencesContext";
 import { STORAGE_KEYS } from "../config/constants";
 import { getItem, setItem } from "../utils/safeStorage";
 import {
   getBidById,
   analyzeBid,
+  getBids,
   getBidAnalysis,
   getBidCompliance,
   getBidDecision,
@@ -70,7 +75,8 @@ function DetailRow({ icon: Icon, label, value }) {
   );
 }
 
-function BidDetailContent({ bid, onClose, onCreateResponse }) {
+function BidDetailContent({ bid, onClose, onStartTenderApply }) {
+  const queryClient = useQueryClient();
   const { formatDate } = usePreferences();
   const [detail, setDetail] = useState(null);
   const [analysis, setAnalysis] = useState(null);
@@ -83,6 +89,7 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
   const [decisionError, setDecisionError] = useState("");
   const [showFullPdfText, setShowFullPdfText] = useState(false);
   const [showFullLinkedText, setShowFullLinkedText] = useState(false);
+  const [expandedLinkedKey, setExpandedLinkedKey] = useState(null);
   const [priceComparison, setPriceComparison] = useState(null);
   const [detailTab, setDetailTab] = useState("Overview");
 
@@ -104,11 +111,15 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
       const updated = await markBidAnalysisReviewed(bidId);
       setDetail(updated);
       setCompliance((prev) => prev ? { ...prev, status: "REVIEWED" } : prev);
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     } catch {
       setCompliance((prev) => prev ? { ...prev, status: "REVIEWED" } : prev);
       const next = { ...reviewedBids, [bidId]: true };
       setReviewedBids(next);
       setItem(STORAGE_KEYS.GEM_BID_REVIEWED, JSON.stringify(next));
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     }
   };
   const compStatus = (compliance?.status || "").toUpperCase();
@@ -170,6 +181,8 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
 
       const refreshed = await getBidById(bidId).catch(() => null);
       if (refreshed) setDetail(refreshed);
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     } catch (err) {
       const status = err?.response?.status;
       const isTimeout =
@@ -240,6 +253,8 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
     try {
       const res = await runBidDecision(bidId);
       if (res?.decision) setDecision(res.decision);
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     } catch (err) {
       setDecisionError(getApiError(err, "Failed to get decision"));
     } finally {
@@ -273,35 +288,68 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
   const hasStoredPdf = !!b?.pdf_stored_path;
   const storedPdfIsS3 = hasStoredPdf && (b?.pdf_stored_path?.startsWith("http") || false);
 
+  const hostnameOfUrl = (url) => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return "Document";
+    }
+  };
+
+  const hasLinkedDocMaterial =
+    (Array.isArray(b?.linked_documents) && b.linked_documents.length > 0) ||
+    (Array.isArray(b?.linked_document_urls) && b.linked_document_urls.length > 0) ||
+    !!(b?.linked_document_text && String(b.linked_document_text).trim());
+
+  const linkedRowsForDocuments = (() => {
+    const raw = b?.linked_documents;
+    if (Array.isArray(raw) && raw.length) return raw;
+    const urls = b?.linked_document_urls || [];
+    return urls
+      .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u))
+      .map((url) => ({
+        url,
+        title: hostnameOfUrl(url),
+        text: "",
+        ok: true,
+        content_type: "",
+        char_count: 0,
+      }));
+  })();
+
   const workspaceSteps = [
     { label: "Discover", done: true, tab: "Overview" },
     { label: "Analyze", done: !!hasRealAnalysis, tab: "Overview" },
     { label: "Quotes", done: !!decision, action: "quotes" },
     { label: "Pricing", done: !!priceComparison?.sources?.length, tab: "Pricing" },
-    { label: "Documents", done: !!(b?.pdf_extracted_text), tab: "Documents" },
+    {
+      label: "Documents",
+      done: !!(b?.pdf_extracted_text) || hasLinkedDocMaterial,
+      tab: "Documents",
+    },
     { label: "Submit", done: false, action: "response" },
   ];
   const handleWorkspaceClick = (step) => {
-    if (step.action === "quotes" && onCreateResponse) {
+    if (step.action === "quotes" && onStartTenderApply) {
       onClose();
-      onCreateResponse(bidId);
+      onStartTenderApply(bidId);
       return;
     }
-    if (step.action === "response" && onCreateResponse) {
+    if (step.action === "response" && onStartTenderApply) {
       onClose();
-      onCreateResponse(bidId);
+      onStartTenderApply(bidId);
       return;
     }
     if (step.tab) setDetailTab(step.tab);
   };
 
   const checklist = [
-    { label: "Read Bid Document", done: !!(b?.pdf_extracted_text) },
+    { label: "Read Bid Document", done: !!(b?.pdf_extracted_text) || hasLinkedDocMaterial },
     { label: "Verify Eligibility", done: hasRealAnalysis && !!compliance },
     { label: "Check Technical Specs", done: !!hasRealAnalysis },
     { label: "Download BOQ", done: false },
     { label: "Prepare Compliance", done: hasRealAnalysis && !!compliance },
-    { label: "Gather Documents", done: false },
+    { label: "Gather Documents", done: hasLinkedDocMaterial },
   ];
   const checkDone = checklist.filter((i) => i.done).length;
   const checkPct = checklist.length ? Math.round((checkDone / checklist.length) * 100) : 0;
@@ -528,7 +576,7 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
                     <BarChart2 className="h-4 w-4 text-teal-600" />
                     Market price comparison (this product)
                   </h3>
-                  <p className="text-xs text-gray-600 mb-3">Compare with other sources (GeM = this bid; others placeholder until APIs connected).</p>
+                  <p className="text-xs text-gray-600 mb-3">GeM = this bid. Other rows use live shopping data when SerpAPI, Rainforest, or your webhook is configured; otherwise estimated benchmarks.</p>
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
@@ -661,16 +709,16 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Next Actions</p>
                 <p className="text-xs text-gray-500 mb-3">Request quotes, generate compliance Excel, or start your bid response.</p>
                 <div className="flex flex-wrap gap-2">
-                  {onCreateResponse && (
-                    <button type="button" onClick={() => { onClose(); onCreateResponse(bidId); }} className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 shadow-sm">
+                  {onStartTenderApply && (
+                    <button type="button" onClick={() => { onClose(); onStartTenderApply(bidId); }} className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 shadow-sm">
                       <Rocket className="h-4 w-4" /> Start response
                     </button>
                   )}
                   <button onClick={handleExportExcel} disabled={exporting === "excel"} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-xl text-sm font-medium hover:bg-primary-600 disabled:opacity-70">
                     <FileExcel className="h-4 w-4" /> {exporting === "excel" ? "Exporting…" : "Compliance Excel"}
                   </button>
-                  {onCreateResponse && (
-                    <button type="button" onClick={() => { onClose(); onCreateResponse(bidId); }} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50">
+                  {onStartTenderApply && (
+                    <button type="button" onClick={() => { onClose(); onStartTenderApply(bidId); }} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium text-gray-700 bg-white hover:bg-gray-50">
                       <ShoppingCart className="h-4 w-4" /> Request quotes
                     </button>
                   )}
@@ -779,46 +827,193 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
           {/* === DOCUMENTS === */}
           {detailTab === "Documents" && (
             <section className="space-y-5">
-              <div className="border border-gray-200 rounded-xl p-5 bg-white">
-                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-4">
-                  <FileText className="h-4 w-4 text-primary-600" /> Documents
-                </h3>
+              <div className="border border-indigo-100 rounded-xl p-5 bg-gradient-to-br from-indigo-50/80 to-white">
+                <div className="flex gap-3">
+                  <div className="shrink-0 w-10 h-10 rounded-lg bg-indigo-100 flex items-center justify-center">
+                    <Info className="h-5 w-5 text-indigo-600" aria-hidden />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-gray-900">How documents are organized</h3>
+                    <p className="text-sm text-gray-600 leading-relaxed mt-1">
+                      The <strong>primary tender document</strong> is the main GeM bid PDF we store and use for AI analysis.
+                      <strong> Annexures</strong> are extra files referenced inside that PDF (BOQ, drawings, corrigenda, e-procurement notices).
+                      We extract text from each allowed link so you can skim them here; always confirm critical details on GeM before you commit.
+                    </p>
+                  </div>
+                </div>
+              </div>
 
-                {/* PDF & linked URLs */}
-                <div className="flex flex-wrap gap-3 mb-4">
+              <BidDocumentCompatibilityPanel
+                bidId={bidId}
+                visible={detailTab === "Documents"}
+                refreshKey={`${bidId}-${hasRealAnalysis}-${keyReqs.length}-${compStatus}`}
+              />
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="border border-gray-200 rounded-xl p-4 bg-white">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Primary PDF</p>
+                  <p className="text-lg font-bold text-gray-900 mt-1">{hasStoredPdf || pdfUrl ? "Available" : "—"}</p>
+                  <p className="text-xs text-gray-500 mt-0.5">Official tender file</p>
+                </div>
+                <div className="border border-gray-200 rounded-xl p-4 bg-white">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Tender text</p>
+                  <p className="text-lg font-bold text-gray-900 mt-1">
+                    {b?.pdf_extracted_text ? `${(b.pdf_extracted_text.length / 1000).toFixed(1)}k` : "—"}
+                    <span className="text-sm font-normal text-gray-600"> chars</span>
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">From main PDF</p>
+                </div>
+                <div className="border border-gray-200 rounded-xl p-4 bg-white">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Annexures</p>
+                  <p className="text-lg font-bold text-gray-900 mt-1">{linkedRowsForDocuments.length}</p>
+                  <p className="text-xs text-gray-500 mt-0.5">Linked files processed</p>
+                </div>
+                <div className="border border-gray-200 rounded-xl p-4 bg-white">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Linked text</p>
+                  <p className="text-lg font-bold text-gray-900 mt-1">
+                    {b?.linked_document_text ? `${(b.linked_document_text.length / 1000).toFixed(1)}k` : "—"}
+                    <span className="text-sm font-normal text-gray-600"> chars</span>
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">Merged annexures</p>
+                </div>
+              </div>
+
+              <div className="border border-gray-200 rounded-xl p-5 bg-white">
+                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-2">
+                  <FileText className="h-4 w-4 text-primary-600" /> Primary tender document
+                </h3>
+                <p className="text-sm text-gray-600 mb-4 leading-relaxed">
+                  Open or download the official file for signatures and submission. The platform parses this PDF, then discovers
+                  additional URLs from <strong>link annotations</strong> and <strong>plain text URLs</strong> on trusted procurement domains,
+                  and downloads those annexures in parallel (subject to server limits).
+                </p>
+                <div className="flex flex-wrap gap-3">
                   {pdfUrl && !hasStoredPdf && (
                     <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-50 border border-primary-200 rounded-lg text-sm font-medium text-primary-700 hover:bg-primary-100 transition-colors">
-                      <ExternalLink className="h-4 w-4" /> View Bid PDF
+                      <ExternalLink className="h-4 w-4" /> View on GeM
                     </a>
                   )}
                   {hasStoredPdf && (
                     <button type="button" onClick={handleDownloadPdf} disabled={exporting === "pdf" && !storedPdfIsS3} className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-50 border border-primary-200 rounded-lg text-sm font-medium text-primary-700 hover:bg-primary-100 disabled:opacity-70 transition-colors">
-                      <Download className="h-4 w-4" /> {storedPdfIsS3 ? "View PDF" : exporting === "pdf" ? "Downloading…" : "Download PDF"}
+                      <Download className="h-4 w-4" /> {storedPdfIsS3 ? "Open stored PDF" : exporting === "pdf" ? "Downloading…" : "Download stored PDF"}
                     </button>
                   )}
                 </div>
-
-                {b?.linked_document_urls?.length > 0 && (
-                  <div className="mb-4">
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2 flex items-center gap-1">
-                      <Link2 className="h-3.5 w-3.5" /> Linked documents ({b.linked_document_urls.length})
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {b.linked_document_urls
-                        .filter((url) => typeof url === "string" && /^https?:\/\//i.test(url))
-                        .map((url, i) => {
-                          const hostname = (() => { try { return new URL(url).hostname; } catch { return "link"; } })();
-                          return (
-                            <a key={i} href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-2.5 bg-gray-50 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors group">
-                              <ExternalLink className="h-3.5 w-3.5 text-gray-400 group-hover:text-primary-500 shrink-0" />
-                              <span className="text-sm text-gray-700 truncate">{hostname}</span>
-                            </a>
-                          );
-                        })}
-                    </div>
+                {b?.pdf_extracted_text && (
+                  <div className="mt-4 pt-4 border-t border-gray-100">
+                    <button
+                      type="button"
+                      onClick={() => setShowFullPdfText((x) => !x)}
+                      className="text-sm font-medium text-primary-600 hover:text-primary-700 inline-flex items-center gap-1"
+                    >
+                      {showFullPdfText ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                      {showFullPdfText ? "Hide" : "Show"} full extracted text ({b.pdf_extracted_text.length.toLocaleString()} characters)
+                    </button>
+                    {showFullPdfText && (
+                      <pre className="mt-2 p-4 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-800 whitespace-pre-wrap break-words max-h-[420px] overflow-y-auto font-sans leading-relaxed">
+                        {normalizeText(b.pdf_extracted_text)}
+                      </pre>
+                    )}
                   </div>
                 )}
               </div>
+
+              {linkedRowsForDocuments.length > 0 && (
+                <div className="border border-gray-200 rounded-xl p-5 bg-white">
+                  <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-2">
+                    <Layers className="h-4 w-4 text-primary-600" /> Annexures and linked documents
+                  </h3>
+                  <p className="text-sm text-gray-600 mb-4 leading-relaxed">
+                    Each row is a URL found inside the tender PDF. Where extraction succeeded, you can preview text without leaving this screen.
+                    Failed fetches are still listed so you can open the original on GeM.
+                  </p>
+                  <div className="space-y-3">
+                    {linkedRowsForDocuments.map((row, i) => {
+                      const key = row.url || `idx-${i}`;
+                      const isOpen = expandedLinkedKey === key;
+                      const ct = (row.content_type || "").toLowerCase();
+                      const kind = ct.includes("pdf") ? "PDF" : row.text ? "HTML / text" : "Link";
+                      const ok = row.ok !== false && !row.error;
+                      return (
+                        <div key={key} className="border border-gray-200 rounded-lg overflow-hidden bg-gray-50/50">
+                          <div className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-start gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2 mb-1">
+                                <span className="text-sm font-semibold text-gray-900 break-words">{row.title || hostnameOfUrl(row.url)}</span>
+                                <span className="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">{kind}</span>
+                                {!ok && (
+                                  <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Needs manual open</span>
+                                )}
+                              </div>
+                              <p className="text-xs text-gray-500 font-mono break-all">{row.url}</p>
+                              <p className="text-xs text-gray-500 mt-1">
+                                {row.char_count > 0 && (
+                                  <span>{Number(row.char_count).toLocaleString()} characters extracted</span>
+                                )}
+                                {row.error && (
+                                  <span className="text-amber-800 block sm:inline sm:ml-2">{row.error}</span>
+                                )}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2 shrink-0">
+                              <a
+                                href={row.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium text-primary-700 hover:bg-primary-50"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" /> Open
+                              </a>
+                              {row.text ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedLinkedKey(isOpen ? null : key)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100"
+                                >
+                                  {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                  {isOpen ? "Hide excerpt" : "Preview text"}
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          {isOpen && row.text && (
+                            <div className="px-3 sm:px-4 pb-4">
+                              <pre className="p-3 bg-white border border-gray-200 rounded-lg text-xs text-gray-800 whitespace-pre-wrap break-words max-h-72 overflow-y-auto font-sans leading-relaxed">
+                                {normalizeText(row.text)}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {b?.linked_document_text && String(b.linked_document_text).trim() && (
+                <div className="border border-gray-200 rounded-xl p-5 bg-white">
+                  <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2 mb-2">
+                    <Link2 className="h-4 w-4 text-primary-600" /> Combined text from annexures
+                  </h3>
+                  <p className="text-sm text-gray-600 mb-3 leading-relaxed">
+                    This is the merged plain text from all linked files (what the analyzer sees). Very large tenders may be truncated on the server using
+                    <code className="mx-1 text-xs bg-gray-100 px-1 rounded">GEM_PDF_MAX_LINKED_TEXT_TOTAL</code>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullLinkedText((x) => !x)}
+                    className="text-sm font-medium text-primary-600 hover:text-primary-700 inline-flex items-center gap-1"
+                  >
+                    {showFullLinkedText ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                    {showFullLinkedText ? "Hide" : "Show"} combined text ({b.linked_document_text.length.toLocaleString()} characters)
+                  </button>
+                  {showFullLinkedText && (
+                    <pre className="mt-2 p-4 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-800 whitespace-pre-wrap break-words max-h-[480px] overflow-y-auto font-sans leading-relaxed">
+                      {normalizeText(b.linked_document_text)}
+                    </pre>
+                  )}
+                </div>
+              )}
 
               {/* Extracted key information */}
               {b?.pdf_extracted_text && (() => {
@@ -954,9 +1149,13 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
                 );
               })()}
 
-              {!b?.pdf_extracted_text && !b?.linked_document_urls?.length && !b?.linked_document_text && (
-                <div className="border border-gray-200 rounded-xl p-5 bg-gray-50/50 text-center">
-                  <p className="text-sm text-gray-500">No documents or extracted text yet.</p>
+              {!b?.pdf_extracted_text && linkedRowsForDocuments.length === 0 && !(b?.linked_document_text && String(b.linked_document_text).trim()) && (
+                <div className="border border-gray-200 rounded-xl p-5 bg-gray-50/50">
+                  <p className="text-sm font-medium text-gray-800 mb-1">No documents ingested yet</p>
+                  <p className="text-sm text-gray-600 leading-relaxed">
+                    Run a GeM search or wait for the scheduled crawl with PDF download enabled in the backend. After the tender PDF is stored,
+                    annexures are discovered from embedded links and visible URLs. Re-fetching a bid re-runs download and extraction if your deployment supports it.
+                  </p>
                 </div>
               )}
             </section>
@@ -967,7 +1166,7 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
             priceComparison?.sources?.length > 0 ? (
               <section className="border border-teal-200 rounded-xl p-5 bg-teal-50/30">
                 <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2"><BarChart2 className="h-4 w-4 text-teal-600" /> Market price comparison</h3>
-                <p className="text-xs text-gray-600 mb-3">GeM = this bid; other sources are placeholders until APIs are connected.</p>
+                <p className="text-xs text-gray-600 mb-3">GeM = this bid. Retail rows aggregate Google Shopping (SerpAPI), Amazon.in (Rainforest), or a custom webhook when configured; else estimated.</p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead><tr className="border-b border-gray-200"><th className="text-left py-2 font-medium text-gray-700">Source</th><th className="text-right py-2 font-medium text-gray-700">Price ({priceComparison.currency})</th><th className="text-left py-2 font-medium text-gray-700">Note</th></tr></thead>
@@ -994,20 +1193,33 @@ function BidDetailContent({ bid, onClose, onCreateResponse }) {
 
 export { BidDetailContent };
 
+/** Query param `?status=` on /bids (dashboard alerts, deep links). */
+const VALID_BIDS_STATUS_PARAMS = ["all", "New", "Analyzed", "Reviewed", "Open"];
+
 export default function AllBids() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const { createResponse } = useResponses();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { itemsPerPage, formatDate, compactMode } = usePreferences();
   const urlQ = searchParams.get("q") ?? "";
-  const [bids, setBids] = useState([]);
   const [keyword, setKeyword] = useState(urlQ);
   const [fetchKeyword, setFetchKeyword] = useState(urlQ);
   const [filterText, setFilterText] = useState(urlQ);
-  const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+
+  const bidsQuery = useQuery({
+    queryKey: ["bids", "list", { keyword: fetchKeyword || null, limit: itemsPerPage }],
+    queryFn: () => getBids({ keyword: fetchKeyword || undefined, limit: itemsPerPage }),
+    staleTime: 20_000,
+    placeholderData: (previousData) => previousData,
+  });
+  const bids = Array.isArray(bidsQuery.data) ? bidsQuery.data : [];
+  const loading = bidsQuery.isPending;
+  const statusParam = searchParams.get("status");
+  const [statusFilter, setStatusFilter] = useState(() =>
+    statusParam && VALID_BIDS_STATUS_PARAMS.includes(statusParam) ? statusParam : "all"
+  );
   const [history, setHistory] = useState([]);
   const [activeTab, setActiveTab] = useState("bids"); // bids | history
   const [analyzingBidId, setAnalyzingBidId] = useState(null);
@@ -1029,7 +1241,8 @@ export default function AllBids() {
     setAnalyzingBidId(bidId);
     try {
       await analyzeBid(bidId);
-      await loadBids();
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     } catch (err) {
       alert(getApiError(err, "Analysis failed. Please try again."));
     } finally {
@@ -1058,37 +1271,8 @@ export default function AllBids() {
       if (i < unanalyzed.length - 1) await new Promise((r) => setTimeout(r, 3500)); // 3.5s between (rate limit: 20/min)
     }
     setAnalyzeAllProgress(null);
-    await loadBids();
-  };
-
-  const handleCreateResponse = async (bidId) => {
-    try {
-      await createResponse(bidId, {});
-      navigate("/responses");
-    } catch (err) {
-      alert(err?.message || "Failed to create response");
-    }
-  };
-
-  const loadBids = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const { data } = await API.get("/bids", { params: { keyword: fetchKeyword || undefined, limit: itemsPerPage } });
-      setBids(Array.isArray(data) ? data : []);
-    } catch (err) {
-      const msg = err?.response?.data?.detail
-        ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
-        : err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
-        ? "Request timed out. Is the backend running?"
-        : !err?.response
-        ? "Backend not reachable."
-        : "Failed to load bids";
-      setError(msg);
-      setBids([]);
-    } finally {
-      setLoading(false);
-    }
+    queryClient.invalidateQueries({ queryKey: ["bids"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
   };
 
   // Sync URL ?q= param with fetchKeyword and filterText (from navbar search)
@@ -1100,15 +1284,27 @@ export default function AllBids() {
   }, [searchParams]);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      await loadBids();
-      if (cancelled) return;
-    })();
-    return () => { cancelled = true; };
-  // we intentionally depend on fetchKeyword so changing history keyword reloads bids
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchKeyword, itemsPerPage]);
+    const s = searchParams.get("status");
+    if (s && VALID_BIDS_STATUS_PARAMS.includes(s)) {
+      setStatusFilter(s);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (bidsQuery.isError && bidsQuery.error) {
+      const err = bidsQuery.error;
+      const msg = err?.response?.data?.detail
+        ? (Array.isArray(err.response.data.detail) ? err.response.data.detail[0]?.msg : err.response.data.detail)
+        : err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
+        ? "Request timed out. Is the backend running?"
+        : !err?.response
+        ? "Backend not reachable."
+        : "Failed to load bids";
+      setError(msg);
+    } else {
+      setError("");
+    }
+  }, [bidsQuery.isError, bidsQuery.error]);
 
   const [fetchResult, setFetchResult] = useState(null);
 
@@ -1120,7 +1316,9 @@ export default function AllBids() {
       const { data } = await API.post("/bids/search", { keyword: keyword || "", max_pages: 2 });
       setFetchResult(data);
       setFetchKeyword(keyword);
-      await loadBids();
+      setSearchParams(keyword.trim() ? { q: keyword.trim() } : {}, { replace: true });
+      queryClient.invalidateQueries({ queryKey: ["bids"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics", "dashboard"] });
     } catch (err) {
       const msg = err?.code === "ECONNABORTED" || err?.message?.includes("timeout")
         ? "GeM fetch timed out (1–2 min). Try again."
@@ -1215,7 +1413,7 @@ export default function AllBids() {
             {error && (
               <div className="flex items-center gap-2 text-red-600 text-sm">
                 <span>{error}</span>
-                <button type="button" onClick={() => loadBids()} className="font-medium underline hover:no-underline">
+                <button type="button" onClick={() => bidsQuery.refetch()} className="font-medium underline hover:no-underline">
                   Retry
                 </button>
               </div>
@@ -1242,7 +1440,13 @@ export default function AllBids() {
                   <button
                     key={tab.key}
                     type="button"
-                    onClick={() => setStatusFilter(tab.key)}
+                    onClick={() => {
+                      setStatusFilter(tab.key);
+                      const next = new URLSearchParams(searchParams);
+                      if (tab.key === "all") next.delete("status");
+                      else next.set("status", tab.key);
+                      setSearchParams(next, { replace: true });
+                    }}
                     className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${
                       statusFilter === tab.key
                         ? "bg-primary-500 text-white"
@@ -1270,6 +1474,11 @@ export default function AllBids() {
 
           {/* Bids table – compact, no horizontal scroll */}
           <Card className={`overflow-hidden p-0 border border-gray-200/80 shadow-sm ${compactMode ? "text-xs" : ""}`}>
+            {loading ? (
+              <div className="p-4">
+                <TableSkeleton cols={8} rows={10} />
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className={`w-full text-left table-fixed ${compactMode ? "text-xs" : "text-sm"}`} style={{ tableLayout: "fixed" }}>
                 <colgroup>
@@ -1295,16 +1504,15 @@ export default function AllBids() {
                   </tr>
                 </thead>
                 <tbody>
-                  {loading ? (
+                  {filtered.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="p-8 text-center text-gray-500">
-                        Loading bids…
-                      </td>
-                    </tr>
-                  ) : filtered.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="p-8 text-center text-gray-500">
-                        No bids yet. Use &quot;Fetch from GeM&quot; with a keyword to load bids.
+                        <p className="font-medium text-gray-700">No bids match your filters</p>
+                        <p className="text-sm mt-2 max-w-md mx-auto">
+                          {bids.length === 0
+                            ? "Use Fetch from GeM with a keyword above to load tenders into your workspace."
+                            : "Try another status tab or clear the search box."}
+                        </p>
                       </td>
                     </tr>
                   ) : (
@@ -1371,6 +1579,7 @@ export default function AllBids() {
                 </tbody>
               </table>
             </div>
+            )}
           </Card>
         </>
       )}

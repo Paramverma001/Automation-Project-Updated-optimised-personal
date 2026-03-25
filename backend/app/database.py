@@ -138,3 +138,7 @@ class Collections:
     RESPONSES = "responses"
     # Phase 7: notifications & alerts
     NOTIFICATIONS = "notifications"
+    # Dashboard chart reset snapshots (per user)
+    DASHBOARD_CHART_RESETS = "dashboard_chart_resets"
+    # User tender application document vault (per workspace)
+    TENDER_VAULT_DOCUMENTS = "tender_vault_documents"

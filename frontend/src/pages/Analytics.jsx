@@ -103,6 +103,24 @@ export default function Analytics() {
 
   const competitorRows = topCompetitors;
 
+  const priceComparisonChartData = useMemo(() => {
+    const sources = marketAnalysis?.price_comparison?.sources;
+    if (!Array.isArray(sources) || !sources.length) {
+      return { rows: [], max: 0 };
+    }
+    const rows = sources.map((s) => {
+      const n = Number(s.avg_price);
+      return {
+        name: s.source,
+        avg_price: Number.isFinite(n) && n >= 0 ? n : 0,
+      };
+    });
+    const max = rows.reduce((m, r) => Math.max(m, r.avg_price), 0);
+    return { rows, max };
+  }, [marketAnalysis?.price_comparison?.sources]);
+
+  const priceComparisonIllustrative = !!marketAnalysis?.price_comparison?.market_meta?.illustrative_baseline;
+
   if (loading) {
     return (
       <div>
@@ -326,19 +344,37 @@ export default function Analytics() {
               <div className="flex items-center justify-between p-4">
                 <div className="flex items-center gap-2">
                   <div className="p-2 bg-teal-50 rounded-lg"><BarChart2 className="h-5 w-5 text-teal-600" /></div>
-                  <div><p className="font-semibold text-gray-900">Price comparison (5 sites)</p><p className="text-xs text-gray-500">GeM, Amazon, Flipkart, IndiaMart, Other</p></div>
+                  <div>
+                    <p className="font-semibold text-gray-900">Price comparison</p>
+                    <p className="text-xs text-gray-500">Workspace reference vs Amazon, Flipkart, IndiaMart, Snapdeal, Paytm, and more</p>
+                  </div>
                 </div>
                 {expandedMarketCard === "price" ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
               </div>
               {expandedMarketCard === "price" && (
                 <div className="px-4 pb-4 pt-0 border-t border-gray-100">
-                  <ResponsiveContainer width="100%" height={260}>
-                    <BarChart data={marketAnalysis.price_comparison.sources.map((s) => ({ name: s.source, avg_price: s.avg_price }))} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
-                      <XAxis dataKey="name" tick={{ fontSize: 12 }} /><YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip formatter={(val) => [Number(val).toLocaleString(), "Avg price (INR)"]} />
-                      <Bar dataKey="avg_price" fill="#14b8a6" radius={[4, 4, 0, 0]} name="Avg price" />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {priceComparisonChartData.max <= 0 ? (
+                    <p className="text-sm text-gray-600 text-center py-10 px-2 leading-relaxed">
+                      All plotted amounts are zero. Add numeric bid values or finalized response pricing, set <span className="font-mono text-xs bg-gray-100 px-1 rounded">SERPAPI_API_KEY</span> for live medians, or ensure <span className="font-mono text-xs bg-gray-100 px-1 rounded">MARKET_PRICE_ILLUSTRATIVE_INR</span> is not 0 for a demo baseline.
+                    </p>
+                  ) : (
+                    <>
+                      {priceComparisonIllustrative && (
+                        <p className="text-xs text-amber-900 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 mb-3 leading-relaxed">
+                          Bars use an illustrative reference amount until your workspace has bid values or SerpAPI returns live listings. The shape shows typical retail multipliers vs GeM, not an actual tender price.
+                        </p>
+                      )}
+                      <ResponsiveContainer width="100%" height={260}>
+                        <BarChart data={priceComparisonChartData.rows} margin={{ top: 8, right: 16, left: 8, bottom: 8 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
+                          <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} />
+                          <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => (v >= 1e7 ? `${(v / 1e7).toFixed(1)}Cr` : v >= 1e5 ? `${(v / 1e5).toFixed(1)}L` : `${v}`)} />
+                          <Tooltip formatter={(val) => [Number(val).toLocaleString("en-IN"), "INR"]} />
+                          <Bar dataKey="avg_price" fill="#14b8a6" radius={[4, 4, 0, 0]} name="Avg price" />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </>
+                  )}
                 </div>
               )}
             </Card>

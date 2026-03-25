@@ -25,10 +25,16 @@ export const AuthProvider = ({ children }) => {
       try {
         const { getProfile } = await import("../services/profileService");
         const profile = await getProfile();
+        if (profile?.default_organization_id) {
+          setItem(STORAGE_KEYS.ORGANIZATION_ID, String(profile.default_organization_id));
+        } else {
+          removeItem(STORAGE_KEYS.ORGANIZATION_ID);
+        }
         setUser({
           ...userData,
           avatar_url: profile.avatar_url ?? userData.avatar_url,
           full_name: [profile.first_name, profile.last_name].filter(Boolean).join(" ") || userData.full_name,
+          default_organization_id: profile.default_organization_id ?? null,
         });
       } catch {
         setUser(userData);
@@ -77,6 +83,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = () => {
     removeItem(STORAGE_KEYS.TOKEN);
+    removeItem(STORAGE_KEYS.ORGANIZATION_ID);
     setUser(null);
   };
 

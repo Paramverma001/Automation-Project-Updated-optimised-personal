@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, organizations, bids, analytics, documents, reports, responses, notifications, templates, profile, history, search
+from app.api.v1 import auth, organizations, bids, analytics, documents, reports, responses, notifications, templates, profile, history, search, tender_vault
 from app.schemas.user import UserRead, UserCreate, UserUpdate
 
 api_router = APIRouter(prefix="/v1")
@@ -45,5 +45,6 @@ api_router.include_router(responses.router)
 api_router.include_router(notifications.router)
 api_router.include_router(templates.router)
 api_router.include_router(search.router)
+api_router.include_router(tender_vault.router)
 
 __all__ = ["api_router"]

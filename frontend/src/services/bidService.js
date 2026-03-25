@@ -93,9 +93,20 @@ export const getBidCompliance = async (bidId) => {
 };
 
 /**
- * Get market price comparison for this bid (GeM, Amazon, Flipkart, IndiaMart, Other).
+ * Document compatibility: required categories inferred from analysis vs tender vault uploads.
  * @param {string} bidId - Bid ID
- * @returns {Promise} { sources: [{ source, avg_price, bid_count, note }], currency }
+ * @returns {Promise<{ data: object }>}
+ */
+export const getBidDocumentReadiness = async (bidId) => {
+  const response = await API.get(`/bids/${bidId}/document-readiness`);
+  return response.data;
+};
+
+/**
+ * Market price comparison: GeM + retail buckets (Amazon, Flipkart, IndiaMart, Snapdeal, etc.).
+ * Backend uses SerpAPI Google Shopping, optional Rainforest (Amazon.in), optional webhook, or estimates.
+ * @param {string} bidId - Bid ID
+ * @returns {Promise} { sources, currency, market_meta? }
  */
 export const getBidPriceComparison = async (bidId) => {
   const response = await API.get(`/bids/${bidId}/price-comparison`);

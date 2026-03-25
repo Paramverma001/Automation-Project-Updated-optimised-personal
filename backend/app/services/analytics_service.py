@@ -4,15 +4,68 @@ Bid statistics, category insights, win-loss analysis.
 """
 
 import logging
+import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from app.database import MongoDB, Collections
+from app.config import settings
+from app.services import cache_service
 
 logger = logging.getLogger(__name__)
 
 
-async def get_bid_statistics() -> Dict[str, Any]:
+def _bid_org_filter(organization_id: str) -> Dict[str, Any]:
+    return {"organization_ids": str(organization_id).strip()}
+
+
+def _response_org_filter(organization_id: str) -> Dict[str, Any]:
+    return {"organization_id": str(organization_id).strip()}
+
+
+def _numeric_bid_value_from_doc(bid: Dict[str, Any]) -> Optional[float]:
+    """Positive amount from common value fields (numeric or INR-like strings)."""
+    from app.services.marketplace_price_service import _parse_inr_number
+
+    for key in ("value", "bid_value", "estimated_value", "bidValue"):
+        raw = bid.get(key)
+        if raw is None or raw == "":
+            continue
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            x = float(raw)
+            if x > 0:
+                return x
+            continue
+        v = _parse_inr_number(raw)
+        if v is not None and v > 0:
+            return v
+    return None
+
+
+async def get_dashboard_combined(organization_id: str) -> Dict[str, Any]:
+    """Full dashboard payload with optional Redis cache (per organization)."""
+    ttl = max(0, int(getattr(settings, "DASHBOARD_CACHE_TTL_SECONDS", 0) or 0))
+    cache_key = cache_service.dashboard_cache_key_for_org(organization_id)
+    if ttl > 0:
+        cached = await cache_service.cache_get_json(cache_key)
+        if cached is not None:
+            return cached
+    stats = await get_bid_statistics(organization_id)
+    insights = await get_category_insights(organization_id)
+    recent = await get_recent_activity(limit=10, organization_id=organization_id)
+    trends = await get_dashboard_trends(organization_id)
+    payload = {
+        "statistics": stats,
+        "category_insights": insights,
+        "recent_activity": recent,
+        "trends": trends,
+    }
+    if ttl > 0:
+        await cache_service.cache_set_json(cache_key, payload, ttl)
+    return payload
+
+
+async def get_bid_statistics(organization_id: str) -> Dict[str, Any]:
     """
     Aggregate bid statistics for dashboard.
 
@@ -21,14 +74,17 @@ async def get_bid_statistics() -> Dict[str, Any]:
     """
     try:
         coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        total = await coll.count_documents({})
+        org_q = _bid_org_filter(organization_id)
+        total = await coll.count_documents(org_q)
         last_7d = await coll.count_documents({
-            "scraped_at": {"$gte": datetime.now(timezone.utc) - timedelta(days=7)}
+            **org_q,
+            "scraped_at": {"$gte": datetime.now(timezone.utc) - timedelta(days=7)},
         })
-        analyzed = await coll.count_documents({"ai_analysis": {"$exists": True, "$ne": None}})
+        analyzed = await coll.count_documents({**org_q, "ai_analysis": {"$exists": True, "$ne": None}})
         by_status: Dict[str, int] = {}
         cursor = coll.aggregate([
-            {"$group": {"_id": "$compliance.status", "count": {"$sum": 1}}}
+            {"$match": org_q},
+            {"$group": {"_id": "$compliance.status", "count": {"$sum": 1}}},
         ])
         async for doc in cursor:
             by_status[doc["_id"] or "NOT_CHECKED"] = doc["count"]
@@ -48,12 +104,13 @@ async def get_bid_statistics() -> Dict[str, Any]:
         }
 
 
-async def get_category_insights() -> List[Dict[str, Any]]:
+async def get_category_insights(organization_id: str) -> List[Dict[str, Any]]:
     """Bids by keyword/category. Returns [] if MongoDB unavailable."""
     try:
         coll = MongoDB.get_collection(Collections.RAW_BIDS)
+        org_q = _bid_org_filter(organization_id)
         cursor = coll.aggregate([
-            {"$match": {"keyword_searched": {"$exists": True, "$ne": ""}}},
+            {"$match": {**org_q, "keyword_searched": {"$exists": True, "$ne": ""}}},
             {"$group": {"_id": "$keyword_searched", "count": {"$sum": 1}}},
             {"$sort": {"count": -1}},
             {"$limit": 20},
@@ -64,7 +121,7 @@ async def get_category_insights() -> List[Dict[str, Any]]:
         return []
 
 
-async def get_dashboard_trends() -> Dict[str, Any]:
+async def get_dashboard_trends(organization_id: str) -> Dict[str, Any]:
     """
     Time-series data for dashboard stat card charts (last 5 days).
     Returns: bids_over_time, responses_over_time, due_over_time.
@@ -85,12 +142,13 @@ async def get_dashboard_trends() -> Dict[str, Any]:
         "due_over_time": [],
     }
 
+    org_bid = _bid_org_filter(organization_id)
     try:
         # 1. Bids scraped per day (last 5 days) - cumulative count by end of each day
         bid_coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        total_before = await bid_coll.count_documents({"scraped_at": {"$lt": five_days_ago}})
+        total_before = await bid_coll.count_documents({**org_bid, "scraped_at": {"$lt": five_days_ago}})
         cursor = bid_coll.aggregate([
-            {"$match": {"scraped_at": {"$gte": five_days_ago, "$lte": now}}},
+            {"$match": {**org_bid, "scraped_at": {"$gte": five_days_ago, "$lte": now}}},
             {"$group": {
                 "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$scraped_at"}},
                 "count": {"$sum": 1},
@@ -107,12 +165,13 @@ async def get_dashboard_trends() -> Dict[str, Any]:
         logger.warning("get_dashboard_trends bids_over_time failed: %s", e)
         result["bids_over_time"] = [{"name": str(i), "value": 0} for i in range(5)]
 
+    org_res = _response_org_filter(organization_id)
     try:
         # 2. Responses created per day (last 5 days) - cumulative count by end of each day
         res_coll = MongoDB.get_collection(Collections.RESPONSES)
-        total_before_res = await res_coll.count_documents({"created_at": {"$lt": five_days_ago}})
+        total_before_res = await res_coll.count_documents({**org_res, "created_at": {"$lt": five_days_ago}})
         cursor = res_coll.aggregate([
-            {"$match": {"created_at": {"$gte": five_days_ago, "$lte": now}}},
+            {"$match": {**org_res, "created_at": {"$gte": five_days_ago, "$lte": now}}},
             {"$group": {
                 "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$created_at"}},
                 "count": {"$sum": 1},
@@ -132,9 +191,17 @@ async def get_dashboard_trends() -> Dict[str, Any]:
     try:
         # 3. Bids due per day (next 5 days)
         bid_coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        cursor = bid_coll.find({
-            "end_date": {"$exists": True, "$ne": None},
-        }).limit(5000)
+        cursor = bid_coll.find(
+            {
+                **org_bid,
+                "$or": [
+                    {"end_date": {"$exists": True, "$ne": None}},
+                    {"deadline": {"$exists": True, "$ne": None}},
+                    {"last_date": {"$exists": True, "$ne": None}},
+                ],
+            },
+            projection={"end_date": 1, "deadline": 1, "last_date": 1},
+        ).limit(5000)
         due_by_day: Dict[str, int] = {}
         now_date = now.date()
         async for doc in cursor:
@@ -166,12 +233,25 @@ async def get_dashboard_trends() -> Dict[str, Any]:
     return result
 
 
-async def get_recent_activity(limit: int = 10) -> List[Dict[str, Any]]:
+async def get_recent_activity(limit: int = 10, organization_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Recently scraped/analyzed bids. Returns [] if MongoDB unavailable."""
     limit = max(1, min(limit, 100))
     try:
         coll = MongoDB.get_collection(Collections.RAW_BIDS)
-        cursor = coll.find({}).sort("scraped_at", -1).limit(limit)
+        q_filter: Dict[str, Any] = _bid_org_filter(organization_id) if organization_id else {}
+        cursor = coll.find(
+            q_filter,
+            projection={
+                "title": 1,
+                "bid_title": 1,
+                "tender_title": 1,
+                "id": 1,
+                "bid_id": 1,
+                "tender_id": 1,
+                "scraped_at": 1,
+                "ai_analysis": 1,
+            },
+        ).sort("scraped_at", -1).limit(limit)
         results = []
         async for doc in cursor:
             results.append({
@@ -189,12 +269,13 @@ async def get_recent_activity(limit: int = 10) -> List[Dict[str, Any]]:
 # ---------- Phase 6: Win/loss and financial (from responses) ----------
 
 
-async def get_win_loss_summary() -> Dict[str, Any]:
+async def get_win_loss_summary(organization_id: str) -> Dict[str, Any]:
     """Aggregate response outcomes: draft, submitted, won, lost."""
     try:
         coll = MongoDB.get_collection(Collections.RESPONSES)
         cursor = coll.aggregate([
-            {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+            {"$match": _response_org_filter(organization_id)},
+            {"$group": {"_id": "$status", "count": {"$sum": 1}}},
         ])
         by_status: Dict[str, int] = {}
         async for doc in cursor:
@@ -220,11 +301,13 @@ async def get_win_loss_summary() -> Dict[str, Any]:
         }
 
 
-async def get_financial_summary() -> Dict[str, Any]:
+async def get_financial_summary(organization_id: str) -> Dict[str, Any]:
     """From responses with final_pricing: total value, currency, count."""
     try:
         coll = MongoDB.get_collection(Collections.RESPONSES)
-        cursor = coll.find({"final_pricing": {"$exists": True, "$ne": None}}).limit(5000)
+        cursor = coll.find(
+            {**_response_org_filter(organization_id), "final_pricing": {"$exists": True, "$ne": None}}
+        ).limit(5000)
         total_value = 0.0
         count = 0
         currency = "INR"
@@ -253,38 +336,99 @@ async def get_financial_summary() -> Dict[str, Any]:
         }
 
 
-async def get_price_comparison() -> Dict[str, Any]:
-    """Price comparison: GeM (from bids) + Amazon, Flipkart, IndiaMart, Other (placeholders)."""
+async def get_price_comparison(organization_id: str) -> Dict[str, Any]:
+    """Price comparison: GeM (from bids) + retail rows via SerpAPI / Rainforest / webhook when configured."""
+    org = _bid_org_filter(organization_id)
+    gem_avg, gem_count = 0.0, 0
+    gem_note = "No reference amount in workspace"
+
     try:
         coll = MongoDB.get_collection(Collections.RAW_BIDS)
         cursor = coll.aggregate([
-            {"$match": {"$or": [
-                {"value": {"$exists": True, "$ne": None, "$gt": 0}},
-                {"bid_value": {"$exists": True, "$ne": None, "$gt": 0}},
-                {"estimated_value": {"$exists": True, "$ne": None, "$gt": 0}},
-            ]}},
-            {"$project": {"val": {"$ifNull": ["$value", {"$ifNull": ["$bid_value", "$estimated_value"]}]}}},
+            {"$match": {
+                **org,
+                "$or": [
+                    {"value": {"$exists": True, "$ne": None, "$gt": 0}},
+                    {"bid_value": {"$exists": True, "$ne": None, "$gt": 0}},
+                    {"estimated_value": {"$exists": True, "$ne": None, "$gt": 0}},
+                    {"bidValue": {"$exists": True, "$ne": None, "$gt": 0}},
+                ],
+            }},
+            {"$project": {
+                "val": {
+                    "$ifNull": [
+                        "$value",
+                        {"$ifNull": ["$bid_value", {"$ifNull": ["$estimated_value", "$bidValue"]}]},
+                    ]
+                }
+            }},
             {"$group": {"_id": None, "avg": {"$avg": "$val"}, "count": {"$sum": 1}}},
         ])
-        gem_avg, gem_count = 0.0, 0
         async for doc in cursor:
             gem_avg = round(float(doc.get("avg") or 0), 2)
-            gem_count = doc.get("count") or 0
+            gem_count = int(doc.get("count") or 0)
+            if gem_avg > 0:
+                gem_note = "Average bid value in your workspace"
             break
     except Exception as e:
-        logger.warning("get_price_comparison failed: %s", e)
+        logger.warning("get_price_comparison aggregate failed: %s", e)
         gem_avg, gem_count = 0.0, 0
-    sources = [
-        {"source": "GeM", "avg_price": gem_avg, "bid_count": gem_count, "note": "From your bid data"},
-        {"source": "Amazon", "avg_price": round(gem_avg * 0.92, 2) if gem_avg else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "Flipkart", "avg_price": round(gem_avg * 0.95, 2) if gem_avg else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "IndiaMart", "avg_price": round(gem_avg * 0.88, 2) if gem_avg else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "Other", "avg_price": round(gem_avg * 1.02, 2) if gem_avg else 0, "bid_count": 0, "note": "Placeholder"},
-    ]
-    return {"sources": sources, "currency": "INR"}
+
+    if gem_avg <= 0:
+        try:
+            coll = MongoDB.get_collection(Collections.RAW_BIDS)
+            cursor = coll.find(org).sort("scraped_at", -1).limit(400)
+            parsed_vals: List[float] = []
+            async for doc in cursor:
+                v = _numeric_bid_value_from_doc(doc)
+                if v is not None:
+                    parsed_vals.append(v)
+            if parsed_vals:
+                gem_avg = round(float(statistics.median(parsed_vals)), 2)
+                gem_count = len(parsed_vals)
+                gem_note = "Median from parsed bid amounts in workspace"
+        except Exception as e:
+            logger.debug("get_price_comparison parsed bids: %s", e)
+
+    if gem_avg <= 0:
+        fin = await get_financial_summary(organization_id)
+        n = int(fin.get("responses_with_pricing") or 0)
+        tv = float(fin.get("total_value") or 0)
+        if n > 0 and tv > 0:
+            gem_avg = round(tv / n, 2)
+            gem_count = n
+            gem_note = "Average from finalized response amounts"
+
+    q = ""
+    try:
+        insights = await get_category_insights(organization_id)
+        if insights:
+            q = str(insights[0].get("keyword") or "").strip()
+    except Exception as e:
+        logger.debug("get_price_comparison keyword: %s", e)
+
+    if not q:
+        try:
+            from app.services.marketplace_price_service import _product_query_from_bid
+
+            coll = MongoDB.get_collection(Collections.RAW_BIDS)
+            doc = await coll.find_one(org, sort=[("scraped_at", -1)])
+            if doc:
+                q = _product_query_from_bid(doc)
+        except Exception as e:
+            logger.debug("get_price_comparison fallback query: %s", e)
+
+    from app.services.marketplace_price_service import build_market_price_comparison
+
+    return await build_market_price_comparison(
+        gem_price=gem_avg,
+        gem_count=int(gem_count),
+        query=q,
+        gem_note=gem_note,
+    )
 
 
-async def get_top_competitors(limit: int = 10) -> List[Dict[str, Any]]:
+async def get_top_competitors(limit: int = 10, organization_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Top competitors / performance by category from scraped bids + responses.
     Joins responses with raw_bids on bid_id, groups by category, returns win rate and activity.
@@ -293,8 +437,9 @@ async def get_top_competitors(limit: int = 10) -> List[Dict[str, Any]]:
         from bson import ObjectId
         res_coll = MongoDB.get_collection(Collections.RESPONSES)
         bid_coll = MongoDB.get_collection(Collections.RAW_BIDS)
+        res_q: Dict[str, Any] = _response_org_filter(organization_id) if organization_id else {}
         # Get all responses with bid_id, then look up category from bid
-        cursor = res_coll.find({})
+        cursor = res_coll.find(res_q)
         by_category: Dict[str, Dict[str, Any]] = {}
         async for doc in cursor:
             bid_id = doc.get("bid_id")
@@ -306,10 +451,11 @@ async def get_top_competitors(limit: int = 10) -> List[Dict[str, Any]]:
                     oid = None
                     if isinstance(bid_id, str) and len(bid_id) == 24 and all(c in "0123456789abcdefABCDEF" for c in bid_id):
                         oid = ObjectId(bid_id)
+                    bq = _bid_org_filter(organization_id) if organization_id else {}
                     if oid is not None:
-                        bid_doc = await bid_coll.find_one({"_id": oid})
+                        bid_doc = await bid_coll.find_one({**bq, "_id": oid})
                     else:
-                        bid_doc = await bid_coll.find_one({"bid_id": bid_id})
+                        bid_doc = await bid_coll.find_one({**bq, "bid_id": bid_id})
                     if bid_doc:
                         category = (bid_doc.get("category") or bid_doc.get("keyword_searched") or "Uncategorized")
                         if isinstance(category, str) and len(category) > 60:
@@ -362,39 +508,32 @@ async def get_top_competitors(limit: int = 10) -> List[Dict[str, Any]]:
         return []
 
 
-def get_price_comparison_for_bid(bid: Dict[str, Any]) -> Dict[str, Any]:
-    """Price comparison for a single bid: GeM = this bid's value, others = placeholders (market comparison for this product)."""
-    val = bid.get("value") or bid.get("bid_value") or bid.get("estimated_value")
-    try:
-        gem_price = round(float(val), 2) if val is not None else 0.0
-    except (TypeError, ValueError):
-        gem_price = 0.0
-    sources = [
-        {"source": "GeM", "avg_price": gem_price, "bid_count": 1, "note": "This bid"},
-        {"source": "Amazon", "avg_price": round(gem_price * 0.92, 2) if gem_price else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "Flipkart", "avg_price": round(gem_price * 0.95, 2) if gem_price else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "IndiaMart", "avg_price": round(gem_price * 0.88, 2) if gem_price else 0, "bid_count": 0, "note": "Placeholder"},
-        {"source": "Other", "avg_price": round(gem_price * 1.02, 2) if gem_price else 0, "bid_count": 0, "note": "Placeholder"},
-    ]
-    return {"sources": sources, "currency": "INR"}
+async def get_price_comparison_for_bid(bid: Dict[str, Any]) -> Dict[str, Any]:
+    """Price comparison for a single bid (GeM value + live retail feeds when API keys are set)."""
+    from app.services.marketplace_price_service import build_market_comparison_for_bid
+
+    return await build_market_comparison_for_bid(bid)
 
 
-async def get_market_analysis(openai_api_key: Optional[str] = None) -> Dict[str, Any]:
+async def get_market_analysis(
+    organization_id: str,
+    openai_api_key: Optional[str] = None,
+) -> Dict[str, Any]:
     """Run market analysis agent with current stats. Phase 6."""
     from app.agents.market_analysis_agent import run_market_analysis_agent
 
     try:
-        stats = await get_bid_statistics()
-        insights = await get_category_insights()
-        win_loss = await get_win_loss_summary()
-        financial = await get_financial_summary()
+        stats = await get_bid_statistics(organization_id)
+        insights = await get_category_insights(organization_id)
+        win_loss = await get_win_loss_summary(organization_id)
+        financial = await get_financial_summary(organization_id)
 
         stats["category_insights"] = insights
         stats["win_loss"] = win_loss
         stats["financial_summary"] = financial
 
         result = await run_market_analysis_agent(stats, openai_api_key)
-        result["price_comparison"] = await get_price_comparison()
+        result["price_comparison"] = await get_price_comparison(organization_id)
         return result
     except Exception as e:
         logger.warning("get_market_analysis failed: %s", e)
@@ -424,5 +563,5 @@ async def get_market_analysis(openai_api_key: Optional[str] = None) -> Dict[str,
             },
             openai_api_key,
         )
-        result["price_comparison"] = await get_price_comparison()
+        result["price_comparison"] = await get_price_comparison(organization_id)
         return result

@@ -30,4 +30,8 @@ export const STORAGE_KEYS = {
   SAVED_REGISTER_EMAIL: "saved_register_email",
   SAVED_REGISTER_NAME: "saved_register_name",
   SAVE_REGISTER_PREF: "save_register_details",
+  /** Dashboard: snapshots when user resets charts (local history, max 50). */
+  DASHBOARD_CHART_RESET_HISTORY: "gem_dashboard_chart_reset_history",
+  /** Sent as X-Organization-Id for multi-tenant API scoping (sync with profile default). */
+  ORGANIZATION_ID: "active_organization_id",
 };
